@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+SMOKE_TEMP="$(mktemp -d "${TMPDIR:-/tmp}/assignment4-smoke.XXXXXX")"
+DATABASE_PATH="$SMOKE_TEMP/market-smoke.db"
+BACKEND_LOG="$SMOKE_TEMP/backend.log"
+FRONTEND_LOG="$SMOKE_TEMP/frontend.log"
+BACKEND_PID=""
+FRONTEND_PID=""
+
+if [[ -n "${SMOKE_PYTHON:-}" ]]; then
+  PYTHON="$SMOKE_PYTHON"
+elif [[ -x "/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python" ]]; then
+  PYTHON="/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python"
+else
+  PYTHON="python3"
+fi
+
+choose_free_port() {
+  "$PYTHON" <<'PY'
+import socket
+
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", 0))
+    print(probe.getsockname()[1])
+PY
+}
+
+BACKEND_PORT="${SMOKE_BACKEND_PORT:-$(choose_free_port)}"
+FRONTEND_PORT="${SMOKE_FRONTEND_PORT:-$(choose_free_port)}"
+
+cleanup() {
+  local status=$?
+  trap - EXIT INT TERM
+  if [[ -n "$FRONTEND_PID" ]]; then
+    kill "$FRONTEND_PID" 2>/dev/null || true
+    wait "$FRONTEND_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$BACKEND_PID" ]]; then
+    kill "$BACKEND_PID" 2>/dev/null || true
+    wait "$BACKEND_PID" 2>/dev/null || true
+  fi
+  if [[ $status -eq 0 && "${SMOKE_KEEP_ARTIFACTS:-0}" != "1" ]]; then
+    rm -rf -- "$SMOKE_TEMP"
+  else
+    echo "SmokeTest evidence retained at $SMOKE_TEMP"
+    [[ -f "$BACKEND_LOG" ]] && tail -80 "$BACKEND_LOG" || true
+    [[ -f "$FRONTEND_LOG" ]] && tail -80 "$FRONTEND_LOG" || true
+  fi
+  exit "$status"
+}
+trap cleanup EXIT INT TERM
+
+check_port_free() {
+  "$PYTHON" - "$1" <<'PY'
+import socket
+import sys
+
+port = int(sys.argv[1])
+with socket.socket() as probe:
+    probe.bind(("127.0.0.1", port))
+PY
+}
+
+wait_for_url() {
+  local url=$1
+  local label=$2
+  for _ in {1..80}; do
+    if "$PYTHON" - "$url" <<'PY' 2>/dev/null
+import sys
+import urllib.request
+
+with urllib.request.urlopen(sys.argv[1], timeout=0.5) as response:
+    raise SystemExit(0 if response.status == 200 else 1)
+PY
+    then
+      echo "$label ready at $url"
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo "$label did not become ready at $url" >&2
+  return 1
+}
+
+check_port_free "$BACKEND_PORT"
+check_port_free "$FRONTEND_PORT"
+
+echo "SmokeTest workspace: $SMOKE_TEMP"
+echo "Starting isolated FastAPI and Vue services"
+
+(
+  cd "$PROJECT_ROOT/backend"
+  exec env \
+    PYTHONDONTWRITEBYTECODE=1 \
+    MARKET_DATABASE_PATH="$DATABASE_PATH" \
+    MARKET_FEED_MODE=off \
+    PAPER_STARTING_CASH=1000 \
+    PAPER_AUTOMATION_TEST_MODE=1 \
+    DECISION_PROVIDER_MODE=controlled-test \
+    SMOKE_TEST_MODE=1 \
+    OPENAI_API_KEY= \
+    "$PYTHON" -m uvicorn main:app --host 127.0.0.1 --port "$BACKEND_PORT"
+) >"$BACKEND_LOG" 2>&1 &
+BACKEND_PID=$!
+
+(
+  cd "$PROJECT_ROOT/frontend"
+  exec env \
+    VITE_BACKEND_TARGET="http://127.0.0.1:$BACKEND_PORT" \
+    npm run dev -- --host 127.0.0.1 --port "$FRONTEND_PORT" --strictPort
+) >"$FRONTEND_LOG" 2>&1 &
+FRONTEND_PID=$!
+
+wait_for_url "http://127.0.0.1:$BACKEND_PORT/api/health" "FastAPI"
+wait_for_url "http://127.0.0.1:$FRONTEND_PORT/" "Vue"
+
+echo "Opening a real browser and running the workstation checks"
+(
+  cd "$PROJECT_ROOT/frontend"
+  env \
+    SMOKE_BASE_URL="http://127.0.0.1:$FRONTEND_PORT" \
+    SMOKE_ARTIFACT_DIR="$SMOKE_TEMP/browser-artifacts" \
+    ./node_modules/.bin/playwright test --config playwright.smoke.config.js
+)
+
+echo "Checking the final values directly in isolated SQLite"
+(
+  cd "$PROJECT_ROOT/backend"
+  PYTHONDONTWRITEBYTECODE=1 "$PYTHON" -m scripts.verify_smoke_database "$DATABASE_PATH"
+)
+
+echo "SmokeTest passed; browser and both services will now be closed."

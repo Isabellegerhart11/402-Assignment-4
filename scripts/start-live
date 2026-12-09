@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BACKEND_DIR="$PROJECT_ROOT/backend"
+UVICORN="/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/uvicorn"
+DATABASE_PATH="${YAHOO_DATABASE_PATH:-$BACKEND_DIR/data/yahoo-live.db}"
+BACKEND_PORT="${BACKEND_PORT:-8010}"
+
+if [[ ! -x "$UVICORN" ]]; then
+  echo "The reused Assignment 3 Python environment is unavailable at:" >&2
+  echo "$UVICORN" >&2
+  exit 1
+fi
+
+cd "$BACKEND_DIR"
+echo "Starting Assignment 4 with Yahoo live data on http://127.0.0.1:$BACKEND_PORT"
+echo "Database: $DATABASE_PATH"
+
+exec env \
+  MARKET_FEED_MODE=yahoo \
+  MARKET_DATABASE_PATH="$DATABASE_PATH" \
+  "$UVICORN" main:app --host 127.0.0.1 --port "$BACKEND_PORT"
