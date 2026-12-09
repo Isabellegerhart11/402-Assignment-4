@@ -1,0 +1,15 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.pytest_cache/
+frontend/node_modules/
+frontend/dist/
+frontend/test-results/
+backend/data/*.db
+backend/data/*.db-shm
+backend/data/*.db-wal
+backend/data/decision-captures/
+.env
+.env.*
+!.env.example
+
