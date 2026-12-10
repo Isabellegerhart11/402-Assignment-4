@@ -5,7 +5,7 @@
 - **GitHub repository:** [github.com/Isabellegerhart11/402-Assignment-4](https://github.com/Isabellegerhart11/402-Assignment-4)
 - **Submitted implementation commit:** [`82ed1db69068be35713b9317b4ca9802eab6a961`](https://github.com/Isabellegerhart11/402-Assignment-4/commit/82ed1db69068be35713b9317b4ca9802eab6a961)
 - **30-second to 1-minute demonstration video:** **PENDING — add an accessible video link before submitting this file to Canvas.**
-- **Existing GitHub Actions evidence:** [Workstation SmokeTest run 48430755854](https://github.com/Isabellegerhart11/402-Assignment-4/actions/runs/48430755854). A new run is required after the Part 4.3 commit is pushed.
+- **GitHub Actions evidence:** [Workstation SmokeTest run 48607141239](https://github.com/Isabellegerhart11/402-Assignment-4/actions/runs/48607141239) completed successfully for the pushed Part 4.3 submission branch.
 
 All market orders, fills, positions, balances, and profit or loss shown by this project are simulated. The application has no brokerage connection and no path for placing a real order.
 
@@ -88,7 +88,6 @@ The automated checks intentionally do not contact Yahoo or OpenAI. This makes th
 
 ## Remaining limitations and required submission actions
 
-- **Final CI confirmation follows the push.** The submitted implementation is identified above. Confirm that the GitHub Actions SmokeTest for the submitted branch completes successfully before uploading the report to Canvas.
 - **The video link is still required.** Record one accessible 30-second to 1-minute video and replace the pending video text before uploading `report.md` to Canvas.
 - **Live typed chat has not yet been recorded as live-provider evidence.** Its deterministic grounding and read-only boundary pass, but the verification log still lists a live OpenAI typed-chat question as outstanding.
 - **No single live-provider run has produced an approved automated fill.** Live model decisions correctly produced WAIT or were blocked for insufficient visual evidence. The complete executed path is demonstrated with controlled provider responses and disposable recorded input.
@@ -109,4 +108,4 @@ The automated checks intentionally do not contact Yahoo or OpenAI. This makes th
 - [Real-browser workstation SmokeTest](https://github.com/Isabellegerhart11/402-Assignment-4/blob/main/frontend/tests/workstation.smoke.spec.js)
 - [One-command local SmokeTest](https://github.com/Isabellegerhart11/402-Assignment-4/blob/main/scripts/smoke-test)
 - [GitHub Actions workflow](https://github.com/Isabellegerhart11/402-Assignment-4/blob/main/.github/workflows/smoke-test.yml)
-- [Existing successful GitHub Actions run](https://github.com/Isabellegerhart11/402-Assignment-4/actions/runs/48430755854)
+- [Successful Part 4.3 GitHub Actions run](https://github.com/Isabellegerhart11/402-Assignment-4/actions/runs/48607141239)
