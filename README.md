@@ -19,8 +19,9 @@ All trading in this project is simulated. No feature may place a real order.
   crossover signals.
 - Track simulated orders, fills, positions, cash, and profit or loss, and
   backtest without look-ahead bias.
-- Add checked model decisions, chart-image interpretation, and a read-only live
-  two-way voice discussion grounded in one saved paper decision.
+- Add checked model decisions, chart-image interpretation, a typed read-only
+  workstation chatbot, and a live two-way voice discussion grounded in saved
+  simulated activity.
 - Keep the system testable from recorded data and explainable from current
   documentation and evidence.
 
@@ -28,19 +29,23 @@ All trading in this project is simulated. No feature may place a real order.
 
 - Backend: Python 3.14.7, FastAPI, Uvicorn, WebSockets, and SQLite
 - Frontend: Vue 3 with Vite
+- Interface: Roboto typography with an ivory, very-light baby-blue, and navy
+  visual system; green/red remain reserved for market direction and status
+  meaning.
 - Market data: Yahoo Finance through `yfinance` 1.8.0
 - Chart: TradingView Lightweight Charts 5.3.0
 - AI provider: OpenAI. The Decisions API currently requires `gpt-6-luna`, so
   that model is used for typed paper-action proposals; the earlier GPT-5.6 Sol
-  preference is not a supported Decisions API model. Live voice uses
-  `gpt-live-1.1` by default through the browser WebRTC flow.
+  preference is not a supported Decisions API model. The read-only text
+  assistant uses the Responses API with `gpt-6.1-terra` by default, and live
+  voice uses `gpt-live-1.1` by default through the browser WebRTC flow.
 - Primary live instrument and interval: `AAPL`, one-minute candles
 - Confirmed starting strategy: SMA(5)/SMA(20), with automated simulated actions
   based only on completed candles; signals from an unfinished candle are
   provisional.
 - Recorded fixture: synthetic symbol `SAMPLE` from `data/sample-candles.csv`
-- Source control destination: GitHub; the repository has not been initialized or
-  connected yet.
+- Source control: [Isabellegerhart11/402-Assignment-4](https://github.com/Isabellegerhart11/402-Assignment-4),
+  initialized on `main` at baseline commit `ae54978`.
 
 ## Prerequisites found on this computer
 
@@ -68,6 +73,7 @@ Assignment 4/
 |-- README.md
 |-- AGENTS.md
 |-- backend/
+|   |-- chat_assistant.py
 |   |-- data/
 |   |   `-- sample-candles.csv
 |   |-- decision_api.py
@@ -86,6 +92,7 @@ Assignment 4/
 |   |-- requirements.txt
 |   `-- scripts/
 |       |-- check_yahoo_stream.py
+|       |-- verify_chat_assistant.py
 |       |-- verify_chart_indicators.py
 |       |-- verify_chart_decision.py
 |       |-- verify_agent_review.py
@@ -159,7 +166,7 @@ intended Python environment with:
 Install the locked frontend dependencies with:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/frontend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/frontend'
 npm install
 ```
 
@@ -174,7 +181,7 @@ The tested ports are 8010 for FastAPI and 5175 for Vite. Ports 8000, 5173, and
 Start FastAPI in one terminal:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4'
 ./scripts/start-live
 ```
 
@@ -189,7 +196,7 @@ only when an intentional live-data override is needed.
 Start Vue in a second terminal:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/frontend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/frontend'
 npm run dev
 ```
 
@@ -265,7 +272,7 @@ and a disposable `MARKET_DATABASE_PATH`; every such message is labeled
 Start FastAPI with the live Yahoo feed explicitly disabled:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 MARKET_FEED_MODE=off \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/uvicorn' \
   main:app --host 127.0.0.1 --port 8010
@@ -311,7 +318,7 @@ made the full-precision comparison.
 Run the deterministic reference and replay check with a fresh database path:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_moving_averages --database /tmp/sma-reference.db
@@ -344,7 +351,7 @@ account. Run the known-example, completed-candle, batch-versus-incremental,
 read-only, and performance-math verifier with a fresh database path:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_sma_backtest --database /tmp/sma-backtest.db
@@ -363,16 +370,24 @@ gap at each candle time.
 The dashboard lets the user select a type, provide a name, and set a separate
 window for each instance. `POST /api/indicators` validates and saves the
 configuration; `GET /api/indicators?symbol=...&timeframe=...` restores the
-named instances for that chart. SQLite table
+named instances for that chart. A Remove button on both the chart value card
+and saved-configuration card calls scoped
+`DELETE /api/indicators/{id}?symbol=...&timeframe=...`; the backend refuses to
+delete an ID that does not belong to that exact chart. SQLite table
 `chart_indicator_configurations` stores the symbol, timeframe, type, name, and
 JSON settings without changing any recorded market observation. History, live,
 and replay responses calculate every saved instance in Python. Vue renders each
 as its own line and shows the selected candle's value and warm-up status.
 
+The selected-candle inspector gives OHLCV its own full-width metric row and the
+SMA/signal values a second row. Metric boxes grow vertically and use safe text
+wrapping, so multi-digit volumes and longer availability messages remain inside
+their borders at workstation widths.
+
 Run the extension and persistence check with two fresh database paths:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_chart_indicators \
@@ -409,7 +424,7 @@ is never reset on restart. Run the deterministic accounting and persistence
 check with fresh database paths:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_paper_trading \
@@ -441,7 +456,7 @@ unrealized, and total P&L. Run the deterministic example, weighted-average,
 unavailable-price, idempotency, and persistence checks with fresh paths:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_profit_and_loss \
@@ -479,7 +494,7 @@ Run the fixed-snapshot, future-revision, controlled-provider, failure-status,
 FastAPI, persistence, and account-untouched checks with:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4'
 PYTHONPATH=backend \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   backend/scripts/verify_decision_api.py
@@ -525,7 +540,7 @@ Run the deterministic PNG, mismatch, named-answer, conflict, persistence, HTTP,
 and zero-order checks with:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4'
 PYTHONPATH=backend PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   backend/scripts/verify_chart_decision.py
@@ -559,7 +574,7 @@ shows analyst, reviewer, both Python checks, and the final result separately.
 Run the deterministic two-role verification with:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4'
 PYTHONPATH=backend PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   backend/scripts/verify_agent_review.py
@@ -588,11 +603,49 @@ database. Run the known-$1,000 balance, duplicate-decision, veto, Stop, and
 atomic-link checks with:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_reviewed_paper_decision
 ```
+
+### Typed read-only workstation assistant
+
+The chart page includes a text assistant beside the chart and voice controls.
+Each question receives a fresh bounded context containing recent candles, the
+two completed-candle SMA values and last confirmed crossover, the current
+simulated account, recent orders and fills, current/recent P&L, execution
+assumptions, and the currently selected saved decision when one exists. The
+browser retains the visible conversation; the backend does not persist chat
+messages.
+
+`POST /api/chat` is physically separated from paper action and automation
+functions. Its SQLite connections use read-only/query-only mode, it exposes no
+order tool to the model, and its instructions explicitly prohibit placing,
+changing, or cancelling even a simulated order. Missing facts are reported as
+unavailable instead of guessed. Provider failures return a visible error while
+the question remains in the transcript.
+
+The typed assistant uses the existing backend `OPENAI_API_KEY`; no separate key
+is required. Its model and timeout can be changed without editing source:
+
+```bash
+export OPENAI_CHAT_MODEL="gpt-6.1-terra"
+export OPENAI_CHAT_TIMEOUT_SECONDS="30"
+```
+
+Run its deterministic grounding, timeout, malformed-output, and database
+immutability verification from `backend/`:
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 \
+  '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
+  -m scripts.verify_chat_assistant
+```
+
+The disposable browser SmokeTest sets `CHAT_PROVIDER_MODE=controlled-test`.
+That provider is rejected outside `SMOKE_TEST_MODE=1`; normal application mode
+uses the live OpenAI Responses API.
 
 ### Read-only live voice discussion
 
@@ -630,7 +683,7 @@ provider exchange, disconnect, and End all run the same microphone cleanup.
 Run the deterministic SQLite/provider and browser connection-state checks with:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 PYTHONDONTWRITEBYTECODE=1 \
   '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.verify_live_speech
@@ -650,16 +703,16 @@ SQLite-backed summary.
 Run the complete browser and SQLite check from the project root:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4'
 ./scripts/smoke-test
 ```
 
 The command chooses unused localhost ports, creates a new temporary SQLite
 database with $1,000 simulated cash and zero fees, starts FastAPI and Vue,
 opens a real Chromium-family browser, and runs the recorded-chart, model-boundary,
-reviewed-paper-automation, and SQLite checks. Yahoo, OpenAI, and voice are not
-contacted. It closes its browser and both services on success or failure and
-returns a nonzero status for any missing expected result. Set
+typed-chat, reviewed-paper-automation, and SQLite checks. Yahoo, OpenAI, and
+voice are not contacted. It closes its browser and both services on success or
+failure and returns a nonzero status for any missing expected result. Set
 `SMOKE_KEEP_ARTIFACTS=1` only when a passing run's temporary evidence should be
 retained.
 
@@ -674,7 +727,7 @@ separate checks in `docs/verification.md`.
 Run the credential-free `AAPL` WebSocket check from `backend/`:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m scripts.check_yahoo_stream --symbol AAPL --timeout 20 \
   --database data/market.db
@@ -702,13 +755,13 @@ trusted CA bundle while keeping certificate verification enabled.
 The local database path is:
 
 ```text
-/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend/data/market.db
+/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend/data/market.db
 ```
 
 Initialize or reopen it idempotently from `backend/`:
 
 ```bash
-cd '/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/backend'
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
 '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
   -m market_db init --database data/market.db
 ```

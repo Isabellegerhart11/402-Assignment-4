@@ -10,6 +10,13 @@ from urllib.parse import urlparse
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 
+from chat_assistant import (
+    ChatConfigurationError,
+    ChatProviderError,
+    ChatProviderTimeout,
+    answer_chat_question,
+    chat_configuration,
+)
 from decision_api import (
     ProviderConfigurationError,
     create_snapshot,
@@ -28,8 +35,10 @@ from live_market import (
 )
 from market_candles import parse_utc, utc_text
 from indicator_config import (
+    IndicatorConfigurationNotFound,
     IndicatorNameConflict,
     create_indicator_configuration,
+    delete_indicator_configuration,
     list_indicator_configurations,
 )
 from market_indicators import (
@@ -438,6 +447,44 @@ def create_voice_session(payload: dict[str, Any], request: Request):
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+@app.get("/api/chat/configuration")
+def typed_chat_configuration():
+    """Report typed-chat readiness without exposing provider credentials."""
+    return chat_configuration()
+
+
+@app.post("/api/chat")
+def ask_typed_chat(payload: dict[str, Any]):
+    """Answer from bounded workstation facts without changing paper state."""
+    try:
+        return answer_chat_question(
+            live_market.database_path,
+            question=payload.get("question"),
+            history=payload.get("history", []),
+            symbol=str(payload.get("symbol", live_market.symbol)),
+            timeframe=str(payload.get("timeframe", "1m")),
+            short_window=int(payload.get("short_window", 5)),
+            long_window=int(payload.get("long_window", 20)),
+            market_mode=live_market.mode,
+            decision_id=(
+                str(payload["decision_id"]) if payload.get("decision_id") else None
+            ),
+            as_of=(
+                parse_utc(str(payload["as_of"])) if payload.get("as_of") else None
+            ),
+        )
+    except VoiceDecisionNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ChatConfigurationError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    except ChatProviderTimeout as error:
+        raise HTTPException(status_code=504, detail=str(error)) from error
+    except ChatProviderError as error:
+        raise HTTPException(status_code=502, detail=str(error)) from error
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
 @app.get("/api/replay/options")
 def replay_options():
     """Return saved symbols and source-time bounds without changing SQLite."""
@@ -503,6 +550,23 @@ def create_indicator(payload: dict[str, Any]):
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     return item
+
+
+@app.delete("/api/indicators/{indicator_id}")
+def delete_indicator(indicator_id: int, symbol: str, timeframe: str):
+    """Remove one named indicator without changing any market observation."""
+    try:
+        item = delete_indicator_configuration(
+            live_market.database_path,
+            indicator_id=indicator_id,
+            symbol=symbol,
+            timeframe=timeframe,
+        )
+    except IndicatorConfigurationNotFound as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"deleted": item}
 
 
 def configured_indicators(

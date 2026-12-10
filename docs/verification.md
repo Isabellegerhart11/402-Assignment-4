@@ -642,7 +642,11 @@ needed.
 
 ## Outstanding checks
 
-- Git has not been initialized, so no clean-checkout verification has been run.
+- The repository is initialized and connected to
+  `https://github.com/Isabellegerhart11/402-Assignment-4.git`; baseline commit
+  `ae54978` passed the GitHub Actions SmokeTest. The typed-chat changes in the
+  current working tree have not been committed or pushed because this task did
+  not authorize a commit.
 
 ## Prompt 11 · Second-agent decision review
 
@@ -1131,9 +1135,10 @@ these command-context checks changed application source or the smoke result.
 
 `.github/workflows/smoke-test.yml` runs the same offline command on every push
 after installing the locked Python/Node dependencies and CI Chromium. It needs
-no Yahoo or OpenAI credential. This project folder is not currently a Git
-repository, so the workflow can run only after the project is placed in the
-student's GitHub repository and pushed.
+no Yahoo or OpenAI credential. This historical check was recorded before Git
+initialization. The tracked project is now in the student's GitHub repository:
+baseline commit `ae54978` passed the workflow, and later changes need a new
+commit and push before GitHub Actions can verify them.
 
 The prior live Yahoo observation, live OpenAI image-model decision, and Prompt
 13 two-way voice session remain separately documented observations. They are
@@ -1542,4 +1547,144 @@ PYTHONDONTWRITEBYTECODE=1 \
 | Fixture range correction | Select the complete 14:30–14:41 range explicitly | Performance matched $1,075 ending equity and 7.50% return; a test locator stopped before the trades table | AutoLoop cycle 2 |
 | Final browser SmokeTest | Show performance, trades, pending signal, and preserve the paper account | Playwright passed 1/1 in 5.9 s with 3 fills, $1,075 ending equity, 7.50% return, and one unfilled final signal; paper state stayed $1,025 cash, 0 shares, and 3 fills; SQLite integrity was `ok` | Pass |
 | Production build | Compile the new page without a dependency change | Vite transformed 20 modules and built successfully in 727 ms | Pass |
+
+## 2026-12-09 typed read-only workstation chatbot
+
+The chart workstation now includes a typed assistant beside the live voice
+panel. `POST /api/chat` assembles bounded facts from query-only SQLite reads:
+recent candles, completed-candle SMA values and confirmed crossover, the
+simulated account, recent orders and fills, P&L, execution assumptions, and an
+optional selected saved decision. The chat path imports no paper action or
+automation function and exposes no order tool. Conversation history stays in
+the browser and is bounded to eight prior messages per request.
+
+Normal mode uses OpenAI's recommended
+[Responses API](https://developers.openai.com/api/reference/resources/responses/methods/create)
+with `OPENAI_CHAT_MODEL` (default `gpt-6.1-terra`). The controlled provider is
+accepted only while `SMOKE_TEST_MODE=1`; it makes provider-independent browser
+and failure checks repeatable. No dependency, manifest, or lockfile changed.
+
+Deterministic command:
+
+```bash
+cd '/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4/backend'
+PYTHONDONTWRITEBYTECODE=1 \
+  '/Users/isabellegerhart/Documents/ChatGPT/assignment-3/backend/.venv/bin/python' \
+  -m scripts.verify_chat_assistant
+```
+
+| Check | Expected | Observed | Status |
+|---|---|---|---|
+| Grounding boundary | Send current market, SMA, account, trade/P&L, and selected-decision facts | Capturing provider received recorded AAPL candles, available SMA(2)/SMA(3), two filled orders, $2 realized P&L, and the requested decision ID | Pass — controlled provider |
+| Responses boundary | Send stateless, non-stored input and extract typed output without leaking the key | Mocked HTTPS request targeted `/v1/responses`, set `store: false`, carried the bounded instructions/history, parsed `output_text`, and kept the verification key out of the body | Pass — mocked provider transport |
+| Read-only database | A question cannot change any persisted state | Full account payload and SHA-256 database digest were identical before and after the answer | Pass |
+| Provider failures | Surface timeout and malformed output without trading | Both controlled failures raised their distinct typed-chat errors; database stayed unchanged | Pass — controlled provider |
+| Input validation | Reject an empty question before a provider call | Blank question returned the expected validation error | Pass |
+| Production build | Compile text transcript, composer, examples, grounding label, and responsive assistant column | Vite transformed 20 modules and built successfully in 849 ms | Pass |
+| Full browser SmokeTest | Ask after three fills and prove the account is unchanged | Playwright passed 1/1; answer showed $1,025 cash, 0 AAPL shares, 3 orders/fills, and $25 realized P&L; direct state remained identical and SQLite integrity was `ok` | Pass — controlled provider |
+
+Live OpenAI typed-chat output has not yet been demonstrated. That remaining
+live-provider observation requires restarting Uvicorn from the terminal that
+already exports `OPENAI_API_KEY`, asking one question in the typed panel, and
+recording the displayed provider/model and answer. The deterministic checks do
+not relabel their controlled answer as live-provider evidence.
+
+## 2026-12-09 metric sizing and indicator removal
+
+The selected-candle inspector now lays out OHLCV across a full-width metric row
+and SMA/signal values across a second row. Cards have no fixed height, wrap long
+values safely, and retain their existing two-column mobile breakpoint. A
+multi-digit share count or longer signal message therefore expands its card
+instead of crossing the border.
+
+Every configured indicator now has a Remove control in both its visible chart
+value card and its saved-configuration card. FastAPI deletes only when the
+integer ID belongs to the supplied symbol and timeframe, then Vue removes the
+matching plotted series immediately. Market observations and other indicator
+configurations are not changed.
+
+| Check | Expected | Observed | Status |
+|---|---|---|---|
+| Metric containment | Complete OHLCV, SMA, and signal text remains inside every card | Browser checked all eight cards: each was at least 70 px wide and had no horizontal or vertical overflow | Pass |
+| Scoped delete | Wrong symbol/timeframe cannot delete an indicator | Backend returned the chart-scoped not-found error and retained both saved configurations | Pass |
+| Persisted removal | Delete Range 2 while preserving Range 3 | SQLite reopened with only Range 3; repeating the Range 2 deletion returned not found | Pass |
+| Browser removal | Remove the plotted Smoke SMA from its chart value card | Card and series disappeared, success feedback named AAPL 1 minute, and `GET /api/indicators` returned an empty list | Pass — recorded fixture |
+| Production build | Compile responsive metric layout and both Remove controls | Vite transformed 20 modules and built successfully in 923 ms | Pass |
+| Full workstation SmokeTest | Preserve chart capture, review safeguards, simulated fills, typed chat, backtest, and SQLite integrity | Playwright passed 1/1 in 8.8 s; final account remained $1,025 cash, 0 shares, 3 fills, and $25 realized P&L | Pass |
+
+### Running-checkout correction
+
+After implementation, the browser still showed no Remove button because the
+live processes were not serving this Git checkout. `lsof` identified Node PID
+68118 with working directory
+`/Users/isabellegerhart/ETI 402 Assignments/Assignment 4/frontend` and Python PID
+68095 with the matching old backend directory. The current tracked source at
+`/Users/isabellegerhart/Documents/ChatGPT/ETI 402 Assignment 4` contains both
+Remove controls and passed the isolated browser check. README launch commands
+now point only to the tracked folder. The existing services were not killed by
+automation because the backend inherited a user-held OpenAI key; restarting
+from that same credential-bearing terminal is the safe activation step.
+
+## 2026-12-10 ivory and baby-blue interface refresh
+
+The workstation now uses Roboto as its primary typeface, an ivory page and
+card foundation, very-light baby-blue accents and borders, and navy headings
+and primary controls. The same colors extend through the live chart canvas,
+inspectors, tables, forms, text assistant, voice assistant, automation, and
+backtest. Green/red remain limited to market direction and explicit semantic
+states. Redundant eyebrow labels, repeated success validation text, and long
+helper paragraphs were removed or shortened; source, status, simulation,
+calculation, and safeguard evidence remains visible.
+
+Visual inspection also found that returning from another page could leave the
+chart sized from its hidden state. The chart now exposes a layout refresh that
+Vue calls after the Chart workstation page becomes visible. The final browser
+screenshot showed both the frozen evidence chart and the live chart populated
+after page navigation.
+
+| Check | Expected | Observed | Status |
+|---|---|---|---|
+| Computed theme | Roboto first in the font stack, ivory body, navy heading | Browser reported `Roboto`, `rgb(255, 250, 240)`, and `rgb(23, 50, 77)` | Pass |
+| Visual inspection | Consistent ivory/baby-blue/navy cards and controls without a blank chart after navigation | Full-page Playwright screenshot showed the chart, assistants, metrics, and controls in the shared palette | Pass |
+| Production build | Compile the refreshed Vue/CSS bundle | Vite transformed 20 modules and built successfully in 756 ms | Pass |
+| Full workstation SmokeTest | Preserve chart math, removal, AI safeguards, simulated accounting, typed chat, backtest, and database integrity | Playwright passed 1/1 in 7.4 s; SQLite remained `ok` with $1,025 cash, 0 shares, 3 fills, $25 realized, and $0 unrealized P&L | Pass |
+
+The Roboto stylesheet is loaded from Google Fonts with Arial/Helvetica
+fallbacks, so the interface remains readable if that hosted font is
+temporarily unavailable. No package dependency or lockfile changed.
+
+## 2026-12-10 assistant panel text cleanup
+
+Six user-selected captions were removed from the chart workstation: the typed
+assistant eyebrow, typed grounding footer, voice assistant eyebrow, connected
+status sentence, live session identifier, and selected indicator-type
+description. Voice connection/session values and typed grounding facts remain
+inside application state; controls, transcripts, microphone status badge,
+provider errors, and read-only behavior are unchanged.
+
+| Check | Expected | Observed | Status |
+|---|---|---|---|
+| Removed markup | None of the six selected text containers is rendered | Playwright asserted zero matching chat label, voice label, grounding, status, session-ID, and indicator-description elements | Pass |
+| Production build | Compile after removing the presentation text | Vite transformed 20 modules and built successfully in 829 ms | Pass |
+| Full workstation SmokeTest | Preserve chart, AI review, simulated accounting, typed chat, backtest, and database behavior | Playwright passed 1/1 in 7.3 s; SQLite integrity remained `ok` with the expected $1,025 cash and $25 realized P&L | Pass |
+
+## 2026-12-10 Watchlist agents dashboard organization
+
+The agents page now follows the instructor reference layout: a compact monitor
+panel, a five-column scanner watchlist beside the selected chart assessment,
+and a general activity log across the bottom. The selected instrument uses its
+two latest completed closes. MSFT, NVDA, AMD, and SPY remain visible as explicit
+`Not loaded` / `Missing` rows so the scanner keeps the requested five-row form
+without fabricating market values. The prior account, order, P&L, snapshot,
+model, reviewer, and image-analysis evidence remains available inside one
+collapsed detailed-records section.
+
+| Check | Expected | Observed | Status |
+|---|---|---|---|
+| Scanner format | Ticker, Close 1, Close 2, Change, and Scanner across five rows | Browser asserted the five exact column labels and five ticker rows | Pass |
+| Page composition | Scanner left, assessment right, activity log below | Bounding-box checks confirmed a shared top row and lower full-width log | Pass |
+| Chart assessment | Show the selected action and saved chart evidence | Controlled review displayed BUY with confidence 1.00, the frozen five-candle chart, reviewer accept, Python validated, and visual/Python match | Pass — controlled provider |
+| Visual inspection | Match the clean card/table hierarchy of the supplied reference | Full-page screenshot confirmed the compact controls, side-by-side cards, collapsed detail section, and row-based activity log | Pass |
+| Production build | Compile the reorganized page without a dependency change | Vite transformed 20 modules and built successfully in 968 ms | Pass |
+| Full workstation SmokeTest | Preserve all prior chart, agent, automation, accounting, chat, backtest, and SQLite behavior | Playwright passed 1/1 in 8.5 s; final database integrity remained `ok` | Pass |
 

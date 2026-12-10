@@ -16,6 +16,10 @@ class IndicatorNameConflict(ValueError):
     """Raised when one chart already has an indicator with the requested name."""
 
 
+class IndicatorConfigurationNotFound(ValueError):
+    """The requested indicator does not belong to the named chart."""
+
+
 def _connect(database_path: str | Path) -> sqlite3.Connection:
     connection = sqlite3.connect(Path(database_path).expanduser().resolve())
     connection.row_factory = sqlite3.Row
@@ -123,3 +127,35 @@ def create_indicator_configuration(
     if row is None:
         raise RuntimeError("saved indicator configuration could not be reloaded")
     return _configuration(row)
+
+
+def delete_indicator_configuration(
+    database_path: str | Path,
+    *,
+    indicator_id: int,
+    symbol: str,
+    timeframe: str,
+) -> dict[str, Any]:
+    """Delete one persisted instance only when it belongs to the named chart."""
+    if isinstance(indicator_id, bool) or not isinstance(indicator_id, int) or indicator_id <= 0:
+        raise ValueError("indicator ID must be a positive whole number")
+    normalized_symbol, normalized_timeframe = _chart_identity(symbol, timeframe)
+    with _connect(database_path) as connection:
+        row = connection.execute(
+            """
+            SELECT *
+            FROM chart_indicator_configurations
+            WHERE id = ? AND symbol = ? AND timeframe = ?
+            """,
+            (indicator_id, normalized_symbol, normalized_timeframe),
+        ).fetchone()
+        if row is None:
+            raise IndicatorConfigurationNotFound(
+                "the indicator was not found for this symbol and timeframe"
+            )
+        item = _configuration(row)
+        connection.execute(
+            "DELETE FROM chart_indicator_configurations WHERE id = ?",
+            (indicator_id,),
+        )
+    return item

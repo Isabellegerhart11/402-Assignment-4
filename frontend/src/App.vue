@@ -54,6 +54,7 @@ const indicatorWindowInput = ref('2')
 const indicatorFormError = ref('')
 const indicatorFormMessage = ref('')
 const savingIndicator = ref(false)
+const removingIndicatorId = ref(null)
 const paperAccount = ref({
   cash_balance: 0,
   shares_held: 0,
@@ -91,6 +92,11 @@ const voiceMicrophoneActive = ref(false)
 const voiceSessionId = ref(null)
 const voiceTranscript = ref([])
 const voiceAudio = ref(null)
+const chatQuestion = ref('')
+const chatTranscript = ref([])
+const chatBusy = ref(false)
+const chatError = ref('')
+const chatGrounding = ref(null)
 const currentPage = ref('chart')
 const timeframeOptions = [
   { value: '1m', label: '1 minute' },
@@ -165,10 +171,6 @@ const backtestValidationError = computed(() => {
   return ''
 })
 
-const selectedIndicatorType = computed(() =>
-  indicatorTypes.value.find((item) => item.type === indicatorTypeInput.value),
-)
-
 const sourceAge = computed(() => {
   ageTick.value
   if (!lastSourceTime.value) return 'No observation yet'
@@ -204,6 +206,115 @@ const voiceBadgeText = computed(() => {
   return 'Decision required'
 })
 
+const scannerWatchlistRows = computed(() => {
+  const completed = candles.value.filter(
+    (candle) => candle.complete !== false && candle.timestamp !== formingTimestamp.value,
+  )
+  const close1 = completed.at(-2)?.close ?? null
+  const close2 = completed.at(-1)?.close ?? null
+  const change = close1 == null || close2 == null ? null : Number(close2) - Number(close1)
+  const tickers = [...new Set([symbol.value, 'AAPL', 'MSFT', 'NVDA', 'AMD', 'SPY'])].slice(0, 5)
+  return tickers.map((ticker) => {
+    if (ticker === symbol.value) {
+      return {
+        ticker,
+        source: mode.value === 'replay' ? 'Recorded' : 'Yahoo Finance',
+        close1,
+        close2,
+        change,
+        scanner: modelDecision.value ? 'Selected' : close2 == null ? 'Waiting' : 'Ready',
+      }
+    }
+    return {
+      ticker,
+      source: 'Not loaded',
+      close1: null,
+      close2: null,
+      change: null,
+      scanner: 'Missing',
+    }
+  })
+})
+
+const assessmentAction = computed(
+  () =>
+    modelDecision.value?.agent_review?.analyst?.action ??
+    modelDecision.value?.model_proposal?.action ??
+    'wait',
+)
+
+const assessmentConfidence = computed(
+  () => modelDecision.value?.agent_review?.analyst?.confidence ?? null,
+)
+
+const assessmentTimestamp = computed(
+  () =>
+    decisionSnapshot.value?.market_data?.candle?.timestamp ??
+    candles.value.at(-1)?.timestamp ??
+    null,
+)
+
+const agentActivityEntries = computed(() => {
+  const entries = []
+  for (const execution of automationExecutions.value) {
+    entries.push({
+      id: `automation-${execution.id}`,
+      role: 'Automation',
+      message: `${execution.symbol} ${execution.outcome}: ${execution.reason}`,
+      reference: execution.decision_id ?? '',
+    })
+  }
+  if (modelDecision.value) {
+    entries.push({
+      id: `decision-${modelDecision.value.id}`,
+      role: 'Decision',
+      message: `${symbol.value} ${assessmentAction.value.toUpperCase()} · ${modelDecision.value.validation_status.replaceAll('_', ' ')}`,
+      reference: modelDecision.value.id,
+    })
+    if (modelDecision.value.agent_review) {
+      entries.push({
+        id: `review-${modelDecision.value.id}`,
+        role: 'Reviewer',
+        message: modelDecision.value.agent_review.reviewer.detail,
+        reference: modelDecision.value.id,
+      })
+      entries.push({
+        id: `python-${modelDecision.value.id}`,
+        role: 'Python',
+        message: modelDecision.value.agent_review.final_check.detail,
+        reference: modelDecision.value.id,
+      })
+    }
+  }
+  if (chartCapture.value) {
+    entries.push({
+      id: `capture-${chartCapture.value.context.cutoff}`,
+      role: 'Evidence',
+      message: `${chartCapture.value.context.symbol} chart frozen through ${chartCapture.value.context.cutoff}.`,
+      reference: chartCapture.value.context.candle_count
+        ? `${chartCapture.value.context.candle_count} candles`
+        : '',
+    })
+  }
+  for (const order of [...paperAccount.value.orders].reverse().slice(0, 6)) {
+    entries.push({
+      id: `order-${order.id}`,
+      role: 'Paper account',
+      message: `Order #${order.id} ${order.requested_action} ${order.status}.`,
+      reference: order.fill ? `Filled ${formatMoney(order.fill.price)}` : '',
+    })
+  }
+  if (!entries.length) {
+    entries.push({
+      id: 'monitor-ready',
+      role: 'Monitor',
+      message: 'Waiting for a completed-candle chart review.',
+      reference: '',
+    })
+  }
+  return entries.slice(0, 18)
+})
+
 function formatMoney(value) {
   return new Intl.NumberFormat('en-US', {
     style: 'currency',
@@ -222,6 +333,16 @@ function formatPnl(value) {
 
 function formatPercent(value) {
   return value === null || value === undefined ? 'Unavailable' : `${Number(value).toFixed(2)}%`
+}
+
+function formatScannerPrice(value) {
+  return value === null || value === undefined ? '—' : Number(value).toFixed(2)
+}
+
+function formatScannerChange(value) {
+  if (value === null || value === undefined) return '—'
+  const numeric = Number(value)
+  return `${numeric > 0 ? '+' : ''}${numeric.toFixed(2)}`
 }
 
 function paperRequestId() {
@@ -313,6 +434,61 @@ async function startVoiceConversation() {
 
 function endVoiceConversation() {
   voiceConversation?.end()
+}
+
+function clearTypedChat() {
+  chatQuestion.value = ''
+  chatTranscript.value = []
+  chatError.value = ''
+  chatGrounding.value = null
+}
+
+function askTypedChatExample(question) {
+  chatQuestion.value = question
+  return sendTypedChatQuestion()
+}
+
+async function sendTypedChatQuestion() {
+  const question = chatQuestion.value.trim()
+  if (!question || chatBusy.value) return
+  const history = chatTranscript.value
+    .slice(-8)
+    .map((entry) => ({ role: entry.role, text: entry.text }))
+  chatTranscript.value = [...chatTranscript.value, { role: 'user', text: question }]
+  chatQuestion.value = ''
+  chatBusy.value = true
+  chatError.value = ''
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        question,
+        history,
+        symbol: symbol.value,
+        timeframe: timeframe.value,
+        short_window: appliedShortWindow.value,
+        long_window: appliedLongWindow.value,
+        decision_id: voiceDecisionId.value || null,
+        as_of: mode.value === 'replay' ? replayObservationTime.value : null,
+      }),
+    })
+    const body = await response.json()
+    if (!response.ok) throw new Error(body.detail ?? `HTTP ${response.status}`)
+    chatTranscript.value = [
+      ...chatTranscript.value,
+      {
+        role: 'assistant',
+        text: body.answer,
+        provider: `${body.provider} · ${body.model}`,
+      },
+    ]
+    chatGrounding.value = body.grounding
+  } catch (error) {
+    chatError.value = error.message
+  } finally {
+    chatBusy.value = false
+  }
 }
 
 async function checkBackend() {
@@ -1107,6 +1283,31 @@ async function createChartIndicator() {
   }
 }
 
+async function removeChartIndicator(indicatorId) {
+  if (removingIndicatorId.value !== null) return
+  const indicator = configuredIndicators.value.find((item) => item.id === indicatorId)
+  if (!indicator) return
+  indicatorFormError.value = ''
+  indicatorFormMessage.value = ''
+  removingIndicatorId.value = indicatorId
+  try {
+    const query = new URLSearchParams({ symbol: symbol.value, timeframe: timeframe.value })
+    const response = await fetch(`/api/indicators/${indicatorId}?${query}`, {
+      method: 'DELETE',
+    })
+    const body = await response.json()
+    if (!response.ok) throw new Error(body.detail ?? `HTTP ${response.status}`)
+    configuredIndicators.value = configuredIndicators.value.filter(
+      (item) => item.id !== indicatorId,
+    )
+    indicatorFormMessage.value = `${body.deleted.name} removed from ${symbol.value} ${timeframeLabel.value}.`
+  } catch (error) {
+    indicatorFormError.value = `Indicator could not be removed: ${error.message}`
+  } finally {
+    removingIndicatorId.value = null
+  }
+}
+
 async function refreshWorkstation() {
   closeMarketSocket()
   if (mode.value === 'replay') {
@@ -1146,6 +1347,11 @@ watch(timeframe, () => {
     loadIndicatorConfigurations()
   }
 })
+watch(currentPage, (page) => {
+  if (page === 'chart') {
+    nextTick(() => marketChart.value?.refreshLayout())
+  }
+})
 
 onMounted(() => {
   syncPageFromHash()
@@ -1171,7 +1377,7 @@ onBeforeUnmount(() => {
         <span class="brand-mark">A4</span>
         <div>
           <strong>Market Workstation</strong>
-          <span>ETI 402 · Simulated data only</span>
+          <span>Simulated trading</span>
         </div>
       </div>
       <div class="connection-group">
@@ -1205,15 +1411,13 @@ onBeforeUnmount(() => {
 
       <section v-if="currentPage === 'chart'" class="page-heading">
         <div>
-          <p class="eyebrow">{{ mode === 'replay' ? 'Recorded session review' : 'Live market view' }}</p>
           <h1>Chart workstation</h1>
           <p>
             <template v-if="mode === 'replay'">
-              Read-only SQLite observations replayed in their original receipt order.
+              Recorded observations replayed in receipt order.
             </template>
             <template v-else>
-              Backend-aggregated candles with an independent Yahoo feed status,
-              source-observation age, and forming-candle indicator.
+              Live Yahoo candles with feed and interval status.
             </template>
           </p>
         </div>
@@ -1246,24 +1450,16 @@ onBeforeUnmount(() => {
 
       <section v-else-if="currentPage === 'agents'" class="agents-page-heading">
         <div>
-          <p class="eyebrow">Reviewed simulated decisions</p>
           <h1>Watchlist agents</h1>
-          <p>
-            Compare the analyst and reviewer with the saved chart assessment, then inspect the
-            recorded paper outcome. All orders remain simulated.
-          </p>
+          <p>Review model decisions, safeguards, and simulated outcomes.</p>
         </div>
         <a href="#chart-workstation">← Chart workstation</a>
       </section>
 
       <section v-else class="backtest-page-heading">
         <div>
-          <p class="eyebrow">Historical strategy evaluation</p>
           <h1>SMA backtest</h1>
-          <p>
-            Replay recorded observations in receipt order, trade only confirmed completed-candle
-            crossovers, and measure the isolated simulated account without model calls.
-          </p>
+          <p>Evaluate completed-candle SMA crossovers without look-ahead.</p>
         </div>
         <span class="simulation-badge">Read-only market data · simulated trades</span>
       </section>
@@ -1272,12 +1468,8 @@ onBeforeUnmount(() => {
         <section class="backtest-card backtest-controls-card">
           <header>
             <div>
-              <p class="eyebrow">No look-ahead · next-candle-open fills</p>
               <h2 id="backtest-title">Historical SMA strategy</h2>
-              <p>
-                An upward crossover buys the configured whole-share quantity. A downward crossover
-                closes the full long position. This calculation never changes the paper account.
-              </p>
+              <p>Upward crossovers buy; downward crossovers close. Fills use the next candle open.</p>
             </div>
             <strong>{{ backtestResult ? 'Complete' : 'Ready' }}</strong>
           </header>
@@ -1332,8 +1524,8 @@ onBeforeUnmount(() => {
             </button>
           </div>
 
-          <p class="backtest-validation" :class="{ invalid: backtestValidationError }">
-            {{ backtestValidationError || 'Inputs valid. The result will use only information available at each decision time.' }}
+          <p v-if="backtestValidationError" class="backtest-validation invalid">
+            {{ backtestValidationError }}
           </p>
           <p v-if="backtestError" class="decision-feedback invalid" aria-live="assertive">
             {{ backtestError }}
@@ -1371,7 +1563,6 @@ onBeforeUnmount(() => {
           <section class="backtest-card" aria-labelledby="backtest-trades-title">
             <header>
               <div>
-                <p class="eyebrow">Signal close → next candle open</p>
                 <h2 id="backtest-trades-title">Simulated trades</h2>
               </div>
               <strong>{{ backtestResult.trades.length }} fills</strong>
@@ -1411,14 +1602,12 @@ onBeforeUnmount(() => {
 
           <section class="backtest-result-grid">
             <article class="backtest-card">
-              <p class="eyebrow">Execution model</p>
               <h2>Assumptions</h2>
               <ul>
                 <li v-for="assumption in backtestResult.assumptions" :key="assumption">{{ assumption }}</li>
               </ul>
             </article>
             <article class="backtest-card">
-              <p class="eyebrow">Interpretation</p>
               <h2>What the result means</h2>
               <p><strong>Establishes:</strong> {{ backtestResult.interpretation.establishes }}</p>
               <p><strong>Leaves uncertain:</strong> {{ backtestResult.interpretation.uncertain }}</p>
@@ -1453,6 +1642,183 @@ onBeforeUnmount(() => {
       </section>
 
       <div v-show="currentPage === 'agents'" class="agents-page">
+      <section class="agents-monitor-card" aria-labelledby="agents-monitor-title">
+        <header class="agents-monitor-heading">
+          <div>
+            <h2 id="agents-monitor-title">Agent monitor</h2>
+            <p>Run one checked review or monitor each new completed candle.</p>
+          </div>
+          <strong :class="automationActive ? 'automation-on' : 'automation-off'">
+            {{ automationActive ? 'Running' : 'Stopped' }}
+          </strong>
+        </header>
+
+        <div class="agents-monitor-controls">
+          <fieldset>
+            <legend>Paper order</legend>
+            <label>
+              <span>Shares</span>
+              <input
+                v-model="paperQuantity"
+                aria-label="Monitor paper order quantity"
+                type="number"
+                min="1"
+                step="1"
+              />
+            </label>
+            <button type="button" :disabled="paperSubmitting" @click="sendPaperAction('buy')">Buy</button>
+            <button type="button" :disabled="paperSubmitting" @click="sendPaperAction('sell')">Sell</button>
+            <button
+              type="button"
+              :disabled="paperSubmitting || paperAccount.shares_held === 0"
+              @click="sendPaperAction('close')"
+            >
+              Close
+            </button>
+          </fieldset>
+          <fieldset>
+            <legend>Agent review</legend>
+            <button
+              type="button"
+              aria-label="Ask about chart"
+              :disabled="chartAnalysisSubmitting || historyStatus !== 'ready'"
+              @click="askAboutChart"
+            >
+              {{ chartAnalysisSubmitting ? 'Reviewing…' : 'Run once' }}
+            </button>
+            <button
+              type="button"
+              aria-label="Start paper automation"
+              :disabled="automationActive"
+              @click="startPaperAutomation"
+            >
+              Start
+            </button>
+            <button
+              type="button"
+              class="secondary"
+              aria-label="Stop paper automation"
+              :disabled="!automationActive"
+              @click="stopPaperAutomation"
+            >
+              Stop
+            </button>
+          </fieldset>
+        </div>
+
+        <dl class="agents-account-strip paper-balances">
+          <div><dt>Cash</dt><dd>{{ formatMoney(paperAccount.cash_balance) }}</dd></div>
+          <div><dt>{{ symbol }} shares</dt><dd>{{ paperAccount.shares_held }}</dd></div>
+          <div><dt>Fills</dt><dd>{{ paperFillCount }}</dd></div>
+          <div><dt>Source</dt><dd>{{ mode === 'replay' ? 'Recorded' : 'Live' }}</dd></div>
+        </dl>
+        <p v-if="paperError || automationError || decisionError" class="decision-feedback invalid" aria-live="polite">
+          {{ paperError || automationError || decisionError }}
+        </p>
+        <p v-else-if="paperFeedback || automationMessage || decisionMessage" class="decision-feedback" aria-live="polite">
+          {{ paperFeedback || automationMessage || decisionMessage }}
+        </p>
+      </section>
+
+      <div class="agents-run-status" aria-live="polite">
+        <strong>{{ automationActive ? 'Running' : 'Ready' }}</strong>
+        <span>{{ assessmentTimestamp ?? 'No completed candle selected' }}</span>
+        <span>{{ automationExecutions.length }} reviewed run{{ automationExecutions.length === 1 ? '' : 's' }}</span>
+      </div>
+
+      <section class="agents-overview-grid">
+        <section class="scanner-watchlist" aria-labelledby="scanner-watchlist-title">
+          <header>
+            <h2 id="scanner-watchlist-title">Scanner watchlist</h2>
+            <span>{{ scannerWatchlistRows.length }} ticker{{ scannerWatchlistRows.length === 1 ? '' : 's' }}</span>
+          </header>
+          <div class="scanner-table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Ticker</th>
+                  <th>Close 1</th>
+                  <th>Close 2</th>
+                  <th>Change</th>
+                  <th>Scanner</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in scannerWatchlistRows"
+                  :key="row.ticker"
+                  :class="{ 'scanner-selected-row': row.ticker === symbol }"
+                >
+                  <td><strong>{{ row.ticker }}</strong><small>{{ row.source }}</small></td>
+                  <td>{{ formatScannerPrice(row.close1) }}</td>
+                  <td>{{ formatScannerPrice(row.close2) }}</td>
+                  <td :class="row.change == null ? '' : row.change >= 0 ? 'scanner-positive' : 'scanner-negative'">
+                    {{ formatScannerChange(row.change) }}
+                  </td>
+                  <td><span :class="`scanner-state scanner-${row.scanner.toLowerCase()}`">{{ row.scanner }}</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <footer>The scanner compares the two latest completed closing prices.</footer>
+        </section>
+
+        <section class="agents-chart-assessment" aria-labelledby="agents-assessment-title">
+          <header>
+            <h2 id="agents-assessment-title">Chart assessment</h2>
+            <strong>{{ symbol }}</strong>
+          </header>
+          <div v-if="modelDecision" class="assessment-summary">
+            <div>
+              <h3>
+                {{ assessmentAction.toUpperCase() }}
+                <span v-if="assessmentConfidence != null">(confidence: {{ assessmentConfidence.toFixed(2) }})</span>
+              </h3>
+              <p>
+                {{ modelDecision.validation_status.replaceAll('_', ' ') }} ·
+                {{ decisionSnapshot?.indicators?.crossover ?? 'no confirmed crossover' }}
+              </p>
+            </div>
+            <span>{{ assessmentTimestamp }}</span>
+          </div>
+          <p v-else class="assessment-empty">Run a completed-candle review to create the chart assessment.</p>
+          <figure v-if="chartCapture" class="assessment-chart">
+            <img
+              :src="chartCapture.image_data_url"
+              :alt="`Saved ${chartCapture.context.symbol} chart assessment through ${chartCapture.context.cutoff}`"
+            />
+            <figcaption>
+              {{ chartCapture.context.symbol }} · {{ chartCapture.context.timeframe }} ·
+              {{ chartCapture.context.candle_count }} candles
+            </figcaption>
+          </figure>
+          <dl v-if="modelDecision" class="assessment-facts">
+            <div>
+              <dt>Reviewer</dt>
+              <dd>{{ modelDecision.agent_review?.reviewer?.verdict?.replaceAll('_', ' ') ?? 'not available' }}</dd>
+            </div>
+            <div>
+              <dt>Python check</dt>
+              <dd>{{ modelDecision.agent_review?.final_check?.status?.replaceAll('_', ' ') ?? modelDecision.validation_status.replaceAll('_', ' ') }}</dd>
+            </div>
+            <div>
+              <dt>Visual / Python</dt>
+              <dd>{{ modelDecision.chart_analysis?.crossover_validation?.replaceAll('_', ' ') ?? 'not compared' }}</dd>
+            </div>
+          </dl>
+          <button
+            v-if="modelDecision?.id"
+            type="button"
+            class="assessment-voice-button"
+            @click="selectVoiceDecision(modelDecision.id)"
+          >
+            Discuss this decision
+          </button>
+        </section>
+      </section>
+
+      <details class="agents-records">
+        <summary>Detailed account and decision records</summary>
       <section class="paper-trading" aria-labelledby="paper-trading-title">
         <header>
           <div>
@@ -1608,12 +1974,9 @@ onBeforeUnmount(() => {
       <section class="decision-panel" aria-labelledby="decision-panel-title">
         <header>
           <div>
-            <p class="eyebrow">Checked AI boundary · reviewed paper automation</p>
+            <p class="eyebrow">Reviewed automation</p>
             <h2 id="decision-panel-title">Watchlist agents and chart assessment</h2>
-            <p>
-              Manual questions remain analysis-only. Paper automation applies only a fresh,
-              chart-grounded proposal that the reviewer and Python checks both approve.
-            </p>
+            <p>Automation acts only when the reviewer and Python safeguards approve.</p>
           </div>
           <span class="simulation-badge">Simulated orders only</span>
         </header>
@@ -1975,12 +2338,29 @@ onBeforeUnmount(() => {
 
       </section>
 
+      </details>
+
+      <section class="agents-activity-log" aria-labelledby="agents-activity-title">
+        <header>
+          <h2 id="agents-activity-title">Activity log</h2>
+          <span>{{ agentActivityEntries.length }} event{{ agentActivityEntries.length === 1 ? '' : 's' }}</span>
+        </header>
+        <div class="agents-activity-rows">
+          <article v-for="(entry, index) in agentActivityEntries" :key="entry.id">
+            <span>{{ String(index + 1).padStart(2, '0') }}</span>
+            <strong>{{ entry.role }}</strong>
+            <p>{{ entry.message }}</p>
+            <code v-if="entry.reference">{{ entry.reference }}</code>
+          </article>
+        </div>
+        <footer>{{ automationActive ? 'Waiting for the next completed candle.' : 'Monitor stopped.' }}</footer>
+      </section>
+
       </div>
 
       <div v-show="currentPage === 'chart'" class="chart-page">
       <section class="sma-controls" aria-labelledby="sma-controls-title">
         <div>
-          <p class="eyebrow">Python indicators</p>
           <h2 id="sma-controls-title">Simple moving averages</h2>
           <p>
             Completed candles only · applied SMA({{ appliedShortWindow }}) / SMA({{
@@ -2013,20 +2393,15 @@ onBeforeUnmount(() => {
             Apply averages
           </button>
         </div>
-        <p class="sma-validation" :class="{ invalid: smaWindowError }" aria-live="polite">
-          {{ smaWindowError || 'Windows are valid. Crossover comparisons use full precision.' }}
+        <p v-if="smaWindowError" class="sma-validation invalid" aria-live="polite">
+          {{ smaWindowError }}
         </p>
       </section>
 
       <section class="indicator-controls" aria-labelledby="indicator-controls-title">
         <header>
           <div>
-            <p class="eyebrow">Extensible Python indicators</p>
             <h2 id="indicator-controls-title">Configured chart indicators</h2>
-            <p v-if="selectedIndicatorType">
-              Inputs: {{ selectedIndicatorType.inputs.join(', ') }} · Units:
-              {{ selectedIndicatorType.units }} · Output: {{ selectedIndicatorType.output }}.
-            </p>
           </div>
           <strong>{{ configuredIndicators.length }} saved</strong>
         </header>
@@ -2070,7 +2445,17 @@ onBeforeUnmount(() => {
         <div class="saved-indicators" aria-label="Saved chart indicators">
           <span v-if="configuredIndicators.length === 0">No named indicators saved for this chart.</span>
           <article v-for="item in configuredIndicators" :key="item.id">
-            <strong>{{ item.name }}</strong>
+            <div class="saved-indicator-heading">
+              <strong>{{ item.name }}</strong>
+              <button
+                type="button"
+                :aria-label="`Remove ${item.name}`"
+                :disabled="removingIndicatorId !== null"
+                @click="removeChartIndicator(item.id)"
+              >
+                {{ removingIndicatorId === item.id ? 'Removing…' : 'Remove' }}
+              </button>
+            </div>
             <span>{{ item.label ?? item.type }} · window {{ item.settings.window }}</span>
           </article>
         </div>
@@ -2079,7 +2464,6 @@ onBeforeUnmount(() => {
       <section v-if="mode === 'replay'" class="replay-controls" aria-labelledby="replay-controls-title">
         <header>
           <div>
-            <p class="eyebrow">Replay selection</p>
             <h2 id="replay-controls-title">Saved SQLite observations</h2>
           </div>
           <strong>{{ replayStatus }}</strong>
@@ -2121,13 +2505,13 @@ onBeforeUnmount(() => {
         </div>
       </section>
 
-      <section class="chart-assistant-layout" aria-label="Chart snapshot and voice assistant">
+      <section class="chart-assistant-layout" aria-label="Chart snapshot and AI assistants">
         <div class="chart-snapshot-column">
           <header class="chart-workspace-heading">
             <div>
               <p class="eyebrow">{{ symbol }} · {{ timeframeLabel }} · {{ source }}</p>
               <h2>Chart snapshot</h2>
-              <p>Capture the selected completed candles, then discuss the saved decision by voice.</p>
+              <p>Freeze the selected chart for AI review.</p>
             </div>
             <button
               type="button"
@@ -2179,6 +2563,7 @@ onBeforeUnmount(() => {
             :short-window="appliedShortWindow"
             :long-window="appliedLongWindow"
             :configured-indicators="configuredIndicators"
+            @remove-indicator="removeChartIndicator"
           />
 
           <section v-else class="loading-card" aria-live="polite">
@@ -2190,10 +2575,77 @@ onBeforeUnmount(() => {
           </section>
         </div>
 
+        <aside class="assistant-column" aria-label="Read-only workstation assistants">
+        <section class="chat-panel" aria-labelledby="chat-title">
+          <div class="chat-heading">
+            <div>
+              <h2 id="chat-title">Workstation text assistant</h2>
+            </div>
+            <button type="button" class="chat-reset" :disabled="chatBusy" @click="clearTypedChat">
+              New chat
+            </button>
+          </div>
+          <p class="chat-description">Ask about candles, signals, decisions, or the simulated account. Read-only.</p>
+          <div v-if="chatTranscript.length" class="chat-transcript" aria-label="Typed chat transcript">
+            <article
+              v-for="(entry, index) in chatTranscript"
+              :key="`${entry.role}-${index}`"
+              :class="`chat-${entry.role}`"
+            >
+              <strong>{{ entry.role === 'user' ? 'You' : 'Assistant' }}</strong>
+              <p>{{ entry.text }}</p>
+              <small v-if="entry.provider">{{ entry.provider }}</small>
+            </article>
+          </div>
+          <p v-else class="chat-empty">No messages yet.</p>
+          <div class="chat-examples" aria-label="Typed assistant example questions">
+            <button
+              type="button"
+              :disabled="chatBusy"
+              @click="askTypedChatExample('What are the current SMA values and last confirmed crossover?')"
+            >
+              Explain the SMA signal
+            </button>
+            <button
+              type="button"
+              :disabled="chatBusy"
+              @click="askTypedChatExample('Summarize the simulated account, fills, and profit or loss.')"
+            >
+              Summarize the paper account
+            </button>
+          </div>
+          <label class="chat-composer">
+            <span>Your question</span>
+            <textarea
+              v-model="chatQuestion"
+              aria-label="Typed assistant question"
+              rows="3"
+              maxlength="1000"
+              placeholder="Ask a question about this workstation…"
+              @keydown.enter.exact.prevent="sendTypedChatQuestion"
+            ></textarea>
+          </label>
+          <div class="chat-actions">
+            <span>{{ chatQuestion.length }}/1000</span>
+            <button
+              type="button"
+              :disabled="chatBusy || !chatQuestion.trim()"
+              @click="sendTypedChatQuestion"
+            >
+              {{ chatBusy ? 'Answering…' : 'Send' }}
+            </button>
+          </div>
+          <p v-if="chatError" class="decision-feedback invalid" aria-live="assertive">
+            {{ chatError }}
+          </p>
+          <p v-else-if="chatBusy" class="chat-status" aria-live="polite">
+            Reading the latest bounded workstation facts…
+          </p>
+        </section>
+
         <section class="voice-panel" aria-labelledby="voice-title">
           <div class="voice-heading">
             <div>
-              <span class="decision-label">Read-only OpenAI live conversation</span>
               <h2 id="voice-title">Chart voice assistant</h2>
             </div>
             <strong :class="voiceMicrophoneActive ? 'microphone-active' : 'microphone-inactive'">
@@ -2239,16 +2691,13 @@ onBeforeUnmount(() => {
               </div>
             </dl>
           </div>
-          <p v-else class="voice-empty">
-            Ask about the chart, or select a saved decision on the Watchlist agents page.
-          </p>
+          <p v-else class="voice-empty">Select a saved chart decision to begin.</p>
           <p class="voice-privacy-note">
             <template v-if="voiceSummary">
-              The microphone remains off until you choose Start voice and allow browser access.
+              Microphone access begins only after you choose Start voice.
             </template>
             <template v-else>
-              Voice requires a saved chart decision. Complete the SMA warm-up, select a completed
-              candle, and choose Ask about chart first.
+              Voice requires a saved chart decision from a completed candle.
             </template>
           </p>
 
@@ -2270,11 +2719,9 @@ onBeforeUnmount(() => {
             </button>
             <audio ref="voiceAudio" autoplay controls aria-label="OpenAI live incoming audio"></audio>
           </div>
-          <p class="voice-status" aria-live="polite">{{ voiceStatus }}</p>
           <p v-if="voiceError" class="decision-feedback invalid" aria-live="assertive">
             {{ voiceError }}
           </p>
-          <p v-if="voiceSessionId" class="record-id">Live session: {{ voiceSessionId }}</p>
 
           <div class="voice-prompts">
             <strong>Example questions</strong>
@@ -2290,6 +2737,7 @@ onBeforeUnmount(() => {
             </p>
           </div>
         </section>
+        </aside>
       </section>
       </div>
     </main>
@@ -2749,6 +3197,7 @@ main {
 }
 
 .chart-snapshot-column,
+.chart-assistant-layout .chat-panel,
 .chart-assistant-layout .voice-panel {
   min-width: 0;
   padding: 1rem;
@@ -2756,6 +3205,14 @@ main {
   border-radius: 0.9rem;
   background: #ffffff;
   box-shadow: 0 0.75rem 2rem rgb(23 59 115 / 8%);
+}
+
+.assistant-column {
+  position: sticky;
+  top: 1rem;
+  display: grid;
+  min-width: 0;
+  gap: 1rem;
 }
 
 .chart-workspace-heading {
@@ -2800,17 +3257,29 @@ main {
 }
 
 .chart-assistant-layout .voice-panel {
-  position: sticky;
-  top: 1rem;
+  position: static;
   margin-top: 0;
   border-color: #bca8d6;
   background: #faf7fd;
 }
 
+.chart-assistant-layout .chat-panel {
+  border-color: #9fc9c4;
+  background: #f4fbfa;
+}
+
+.chart-assistant-layout .chat-panel h2,
 .chart-assistant-layout .voice-panel h2 {
   margin: 0.2rem 0 0;
-  color: #3f285f;
   font-size: 1rem;
+}
+
+.chart-assistant-layout .chat-panel h2 {
+  color: #155c56;
+}
+
+.chart-assistant-layout .voice-panel h2 {
+  color: #3f285f;
 }
 
 .page-heading {
@@ -3405,6 +3874,144 @@ h1 {
   background: #faf7fd;
 }
 
+.chat-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.chat-reset {
+  flex: 0 0 auto;
+  padding: 0.45rem 0.6rem;
+  border: 1px solid #78aaa4;
+  border-radius: 0.45rem;
+  background: #ffffff;
+  color: #155c56;
+  font-size: 0.72rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.chat-description,
+.chat-empty,
+.chat-status,
+.chat-grounding {
+  margin: 0.65rem 0 0;
+  color: #516f6c;
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.chat-transcript {
+  display: grid;
+  max-height: 18rem;
+  gap: 0.55rem;
+  margin-top: 0.75rem;
+  overflow-y: auto;
+}
+
+.chat-transcript article {
+  padding: 0.65rem;
+  border: 1px solid #c9dfdc;
+  border-radius: 0.55rem;
+  background: #ffffff;
+  color: #294743;
+  font-size: 0.76rem;
+  line-height: 1.45;
+}
+
+.chat-transcript article.chat-user {
+  margin-left: 1.25rem;
+  border-color: #a8c8e6;
+  background: #f3f8fd;
+  color: #274b70;
+}
+
+.chat-transcript p {
+  margin: 0.2rem 0 0;
+  white-space: pre-wrap;
+}
+
+.chat-transcript small {
+  display: block;
+  margin-top: 0.35rem;
+  color: #718681;
+}
+
+.chat-examples {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.75rem;
+}
+
+.chat-examples button {
+  padding: 0.4rem 0.55rem;
+  border: 1px solid #b7d5d1;
+  border-radius: 999px;
+  background: #e7f4f2;
+  color: #155c56;
+  font-size: 0.68rem;
+  font-weight: 750;
+  cursor: pointer;
+}
+
+.chat-composer {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.75rem;
+  color: #345d58;
+  font-size: 0.7rem;
+  font-weight: 850;
+}
+
+.chat-composer textarea {
+  width: 100%;
+  min-height: 5.2rem;
+  padding: 0.6rem;
+  resize: vertical;
+  border: 1px solid #a9c9c5;
+  border-radius: 0.5rem;
+  background: #ffffff;
+  color: #1f3d3a;
+  font: inherit;
+  font-weight: 500;
+  line-height: 1.45;
+}
+
+.chat-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-top: 0.45rem;
+  color: #718681;
+  font-size: 0.68rem;
+}
+
+.chat-actions button {
+  padding: 0.55rem 0.8rem;
+  border: 0;
+  border-radius: 0.5rem;
+  background: #0d6b63;
+  color: #ffffff;
+  font-weight: 850;
+  cursor: pointer;
+}
+
+.chat-actions button:disabled,
+.chat-examples button:disabled,
+.chat-reset:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.chat-grounding {
+  padding-top: 0.55rem;
+  border-top: 1px solid #c9dfdc;
+}
+
 .voice-heading,
 .voice-record-title {
   display: flex;
@@ -3861,6 +4468,37 @@ h1 {
   color: #193556;
 }
 
+.saved-indicator-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+}
+
+.saved-indicator-heading button {
+  padding: 0.25rem 0.45rem;
+  border: 1px solid #c6d1df;
+  border-radius: 0.4rem;
+  background: #ffffff;
+  color: #a12f42;
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.saved-indicator-heading button:hover,
+.saved-indicator-heading button:focus-visible {
+  border-color: #c0394b;
+  background: #fff4f6;
+  outline: none;
+}
+
+.saved-indicator-heading button:disabled {
+  cursor: wait;
+  opacity: 0.5;
+}
+
 .sma-controls {
   display: grid;
   grid-template-columns: minmax(15rem, 1fr) auto;
@@ -4082,7 +4720,7 @@ h1 {
     grid-column: 1;
   }
 
-  .chart-assistant-layout .voice-panel {
+  .assistant-column {
     position: static;
   }
 
@@ -4181,6 +4819,715 @@ h1 {
 
   .indicator-fields {
     grid-template-columns: 1fr;
+  }
+}
+
+/* Ivory, baby-blue, and navy workstation theme. */
+:global(:root) {
+  --ivory: #fffaf0;
+  --ivory-card: #fffdf6;
+  --baby-blue: #edf7fc;
+  --baby-blue-strong: #dceff8;
+  --baby-blue-border: #c8dfeb;
+  --navy: #17324d;
+  --navy-soft: #2f5675;
+  --muted-blue: #61788c;
+  --theme-shadow: 0 0.7rem 1.8rem rgb(23 50 77 / 7%);
+}
+
+:global(html),
+:global(body),
+:global(button),
+:global(input),
+:global(select),
+:global(textarea) {
+  font-family: Roboto, Arial, Helvetica, sans-serif;
+}
+
+:global(body) {
+  color: var(--navy);
+  background: var(--ivory);
+}
+
+:global(button),
+:global(input),
+:global(select),
+:global(textarea) {
+  color: var(--navy);
+}
+
+.topbar {
+  border-color: var(--baby-blue-border);
+  background: rgb(255 250 240 / 94%);
+}
+
+.brand-mark,
+.workspace-tabs a[aria-current='page'],
+.chart-workspace-heading button,
+.paper-actions button:not(.secondary),
+.decision-form button,
+.automation-controls button:not(.secondary),
+.chart-question-actions button,
+.sma-fields button,
+.indicator-fields button,
+.replay-fields button,
+.chat-actions button,
+.voice-controls button:not(.secondary),
+.backtest-fields button {
+  background: var(--navy);
+  color: var(--ivory-card);
+}
+
+.brand div span,
+.page-heading > div > p:last-child,
+.agents-page-heading p:last-child,
+.backtest-page-heading p:last-child,
+.chart-workspace-heading div > p:last-child,
+.chat-description,
+.chat-empty,
+.voice-empty,
+.voice-status,
+.backtest-card > p,
+.backtest-card li {
+  color: var(--muted-blue);
+}
+
+.connection-group button,
+.mode-control select,
+.workspace-tabs,
+.simulation-badge,
+.secondary,
+.chat-reset,
+.chat-examples button,
+.saved-indicator-heading button {
+  border-color: var(--baby-blue-border);
+  background: var(--baby-blue);
+  color: var(--navy);
+}
+
+.connection-group button:hover,
+.workspace-tabs a:hover,
+.secondary:hover,
+.chat-reset:hover,
+.chat-examples button:hover,
+.saved-indicator-heading button:hover {
+  border-color: #9fc5d9;
+  background: var(--baby-blue-strong);
+  color: var(--navy);
+}
+
+.workspace-tabs {
+  background: var(--ivory-card);
+  box-shadow: none;
+}
+
+.workspace-tabs a,
+.agents-page-heading > a,
+.eyebrow,
+.decision-label {
+  color: var(--navy-soft);
+}
+
+h1,
+h2,
+h3,
+.paper-trading h2,
+.decision-panel h2,
+.chart-workspace-heading h2,
+.chart-assistant-layout .chat-panel h2,
+.chart-assistant-layout .voice-panel h2,
+.sma-controls h2,
+.indicator-controls h2,
+.replay-controls h2 {
+  color: var(--navy);
+}
+
+.backtest-card,
+.chart-snapshot-column,
+.chart-assistant-layout .chat-panel,
+.chart-assistant-layout .voice-panel,
+.sma-controls,
+.indicator-controls,
+.replay-controls,
+.paper-trading,
+.decision-panel,
+.automation-panel,
+.agent-review-result,
+.chart-analysis-result {
+  border-color: var(--baby-blue-border);
+  background: var(--ivory-card);
+  box-shadow: var(--theme-shadow);
+}
+
+.chart-assistant-layout .chat-panel,
+.chart-assistant-layout .voice-panel,
+.automation-panel,
+.decision-snapshot,
+.voice-record,
+.voice-privacy-note,
+.voice-prompts,
+.chat-examples,
+.chat-user,
+.chat-assistant,
+.automation-outcome-note {
+  border-color: var(--baby-blue-border);
+  background: var(--baby-blue);
+}
+
+.status-grid div,
+.paper-balances div,
+.backtest-summary div,
+.decision-facts div,
+.decision-result div,
+.agent-role-grid article,
+.review-checks article,
+.voice-facts div,
+.saved-indicators article,
+.chart-question-list article {
+  border-color: var(--baby-blue-border);
+  background: var(--baby-blue);
+}
+
+.page-heading select,
+.paper-actions input,
+.decision-form input,
+.decision-form select,
+.backtest-fields input,
+.backtest-fields select,
+.sma-fields input,
+.indicator-fields input,
+.indicator-fields select,
+.replay-fields input,
+.replay-fields select,
+.chat-composer textarea {
+  border-color: var(--baby-blue-border);
+  background: var(--ivory-card);
+  color: var(--navy);
+}
+
+.paper-balances dd,
+.status-grid dd,
+.backtest-summary dd,
+.saved-indicators strong,
+.voice-facts dd,
+.order-history h3 {
+  color: var(--navy);
+}
+
+.simulation-badge,
+.automation-on,
+.microphone-inactive,
+.microphone-active {
+  background: var(--baby-blue-strong);
+  color: var(--navy);
+}
+
+.order-table-wrap,
+.automation-log,
+.backtest-equity-log,
+.workstation-capture,
+table,
+th,
+td {
+  border-color: var(--baby-blue-border);
+}
+
+thead,
+th {
+  background: var(--baby-blue);
+  color: var(--navy-soft);
+}
+
+tbody tr:nth-child(even) {
+  background: rgb(237 247 252 / 52%);
+}
+
+a,
+.configured-inspector span {
+  color: var(--navy-soft);
+}
+
+.record-id,
+code {
+  color: var(--navy-soft);
+}
+
+.decision-actions button.chart-question-button {
+  background: var(--navy);
+  color: var(--ivory-card);
+}
+
+.voice-select-button {
+  border-color: var(--baby-blue-border);
+  background: var(--baby-blue);
+  color: var(--navy);
+}
+
+.automation-busy,
+.voice-heading h3,
+.voice-record-title h3,
+.voice-facts dt,
+.voice-facts dd,
+.voice-empty,
+.voice-status,
+.voice-privacy-note,
+.voice-prompts,
+.chat-description,
+.chat-empty,
+.chat-status,
+.chat-grounding,
+.chat-composer,
+.chat-actions {
+  color: var(--navy-soft);
+}
+
+.voice-privacy-note,
+.chat-grounding {
+  border-color: var(--baby-blue-border);
+}
+
+/* Compact watchlist-agents dashboard. */
+.agents-page {
+  gap: 1rem;
+}
+
+.agents-monitor-card,
+.scanner-watchlist,
+.agents-chart-assessment,
+.agents-activity-log,
+.agents-records {
+  border: 1px solid var(--baby-blue-border);
+  border-radius: 0.9rem;
+  background: var(--ivory-card);
+  box-shadow: var(--theme-shadow);
+}
+
+.agents-monitor-card {
+  padding: 1rem 1.1rem;
+}
+
+.agents-monitor-heading,
+.scanner-watchlist > header,
+.agents-chart-assessment > header,
+.agents-activity-log > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.agents-monitor-heading h2,
+.agents-monitor-heading p,
+.scanner-watchlist h2,
+.agents-chart-assessment h2,
+.agents-activity-log h2 {
+  margin: 0;
+}
+
+.agents-monitor-heading h2,
+.scanner-watchlist h2,
+.agents-chart-assessment h2,
+.agents-activity-log h2 {
+  font-size: 1rem;
+}
+
+.agents-monitor-heading p {
+  margin-top: 0.2rem;
+  color: var(--muted-blue);
+  font-size: 0.76rem;
+}
+
+.agents-monitor-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1.25rem;
+  margin-top: 0.85rem;
+}
+
+.agents-monitor-controls fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.45rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agents-monitor-controls legend,
+.agents-monitor-controls label span {
+  color: var(--navy-soft);
+  font-size: 0.66rem;
+  font-weight: 900;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.agents-monitor-controls legend {
+  margin-bottom: 0.35rem;
+}
+
+.agents-monitor-controls label {
+  display: grid;
+  gap: 0.25rem;
+}
+
+.agents-monitor-controls input {
+  width: 5.5rem;
+  padding: 0.55rem 0.6rem;
+  border: 1px solid var(--baby-blue-border);
+  border-radius: 0.5rem;
+  background: var(--ivory-card);
+}
+
+.agents-monitor-controls button,
+.assessment-voice-button {
+  padding: 0.58rem 0.75rem;
+  border: 1px solid var(--navy);
+  border-radius: 0.5rem;
+  background: var(--navy);
+  color: var(--ivory-card);
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.agents-monitor-controls button.secondary {
+  border-color: var(--baby-blue-border);
+  background: var(--baby-blue);
+  color: var(--navy);
+}
+
+.agents-monitor-controls button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.agents-account-strip {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-bottom: 0;
+}
+
+.agents-account-strip dd {
+  font-size: 1rem;
+}
+
+.agents-run-status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 1.5rem;
+  color: var(--muted-blue);
+  font-size: 0.75rem;
+}
+
+.agents-run-status span + span {
+  padding-left: 0.75rem;
+  border-left: 1px solid var(--baby-blue-border);
+}
+
+.agents-overview-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.scanner-watchlist,
+.agents-chart-assessment {
+  min-width: 0;
+  overflow: hidden;
+}
+
+.scanner-watchlist > header,
+.agents-chart-assessment > header,
+.agents-activity-log > header {
+  padding: 0.85rem 1rem;
+  border-bottom: 1px solid var(--baby-blue-border);
+}
+
+.scanner-watchlist > header span,
+.agents-activity-log > header span {
+  color: var(--muted-blue);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.scanner-table-wrap {
+  overflow-x: auto;
+}
+
+.scanner-watchlist table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8rem;
+}
+
+.scanner-watchlist th,
+.scanner-watchlist td {
+  padding: 0.7rem 0.9rem;
+  border: 0;
+  border-bottom: 1px solid var(--baby-blue-border);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.scanner-watchlist th:first-child,
+.scanner-watchlist td:first-child,
+.scanner-watchlist th:last-child,
+.scanner-watchlist td:last-child {
+  text-align: left;
+}
+
+.scanner-watchlist th {
+  background: var(--ivory-card);
+  font-size: 0.68rem;
+  text-transform: none;
+}
+
+.scanner-watchlist td:first-child {
+  border-left: 3px solid var(--navy-soft);
+}
+
+.scanner-watchlist td strong,
+.scanner-watchlist td small {
+  display: block;
+}
+
+.scanner-watchlist td small {
+  margin-top: 0.1rem;
+  color: var(--muted-blue);
+  font-size: 0.67rem;
+}
+
+.scanner-selected-row {
+  background: var(--baby-blue);
+}
+
+.scanner-positive {
+  color: #17715a;
+}
+
+.scanner-negative {
+  color: #b13c50;
+}
+
+.scanner-state {
+  display: inline-flex;
+  padding: 0.25rem 0.45rem;
+  border-radius: 999px;
+  background: var(--baby-blue-strong);
+  color: var(--navy);
+  font-size: 0.66rem;
+  font-weight: 800;
+}
+
+.scanner-watchlist > footer,
+.agents-activity-log > footer {
+  padding: 0.7rem 1rem;
+  color: var(--muted-blue);
+  font-size: 0.72rem;
+}
+
+.agents-chart-assessment > header > strong {
+  color: var(--navy);
+  font-size: 0.78rem;
+}
+
+.assessment-summary {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.85rem 1rem 0;
+}
+
+.assessment-summary h3,
+.assessment-summary p {
+  margin: 0;
+}
+
+.assessment-summary h3 {
+  font-size: 1rem;
+}
+
+.assessment-summary h3 span,
+.assessment-summary > span,
+.assessment-summary p,
+.assessment-empty {
+  color: var(--muted-blue);
+  font-size: 0.72rem;
+}
+
+.assessment-summary p {
+  margin-top: 0.25rem;
+}
+
+.assessment-empty {
+  margin: 0;
+  padding: 1rem;
+}
+
+.assessment-chart {
+  margin: 0.8rem 1rem 0;
+  overflow: hidden;
+  border: 1px solid var(--baby-blue-border);
+  border-radius: 0.55rem;
+  background: var(--ivory);
+}
+
+.assessment-chart img {
+  display: block;
+  width: 100%;
+  max-height: 19rem;
+  object-fit: contain;
+}
+
+.assessment-chart figcaption {
+  padding: 0.45rem 0.6rem;
+  border-top: 1px solid var(--baby-blue-border);
+  color: var(--muted-blue);
+  font-size: 0.68rem;
+}
+
+.assessment-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.45rem;
+  margin: 0.75rem 1rem;
+}
+
+.assessment-facts div {
+  min-width: 0;
+  padding: 0.55rem;
+  border: 1px solid var(--baby-blue-border);
+  border-radius: 0.45rem;
+  background: var(--baby-blue);
+}
+
+.assessment-facts dt,
+.assessment-facts dd {
+  margin: 0;
+}
+
+.assessment-facts dt {
+  color: var(--muted-blue);
+  font-size: 0.61rem;
+  font-weight: 900;
+  text-transform: uppercase;
+}
+
+.assessment-facts dd {
+  margin-top: 0.2rem;
+  overflow-wrap: anywhere;
+  font-size: 0.72rem;
+}
+
+.assessment-voice-button {
+  margin: 0 1rem 1rem;
+}
+
+.agents-records {
+  box-shadow: none;
+}
+
+.agents-records > summary {
+  padding: 0.75rem 1rem;
+  color: var(--navy-soft);
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.agents-records[open] > summary {
+  border-bottom: 1px solid var(--baby-blue-border);
+}
+
+.agents-records .paper-trading,
+.agents-records .decision-panel {
+  margin: 1rem;
+  box-shadow: none;
+}
+
+.agents-activity-log {
+  overflow: hidden;
+}
+
+.agents-activity-rows article {
+  display: grid;
+  grid-template-columns: 2rem 6.5rem minmax(0, 1fr) minmax(0, auto);
+  gap: 0.65rem;
+  align-items: baseline;
+  padding: 0.58rem 1rem;
+  border-bottom: 1px solid var(--baby-blue-border);
+  font-size: 0.72rem;
+}
+
+.agents-activity-rows article > span {
+  color: var(--muted-blue);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.agents-activity-rows article > strong {
+  color: var(--navy);
+}
+
+.agents-activity-rows article p {
+  margin: 0;
+  color: var(--navy-soft);
+}
+
+.agents-activity-rows article code {
+  max-width: 18rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.65rem;
+}
+
+@media (max-width: 820px) {
+  .agents-overview-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .agents-account-strip,
+  .assessment-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .agents-activity-rows article {
+    grid-template-columns: 2rem 5.5rem minmax(0, 1fr);
+  }
+
+  .agents-activity-rows article code {
+    grid-column: 3;
+  }
+}
+
+@media (max-width: 560px) {
+  .agents-monitor-controls,
+  .agents-monitor-controls fieldset {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .agents-monitor-controls input {
+    width: 100%;
+  }
+
+  .agents-account-strip,
+  .assessment-facts {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .agents-activity-rows article {
+    grid-template-columns: 2rem minmax(0, 1fr);
+  }
+
+  .agents-activity-rows article p,
+  .agents-activity-rows article code {
+    grid-column: 2;
   }
 }
 </style>

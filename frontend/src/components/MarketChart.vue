@@ -66,6 +66,8 @@ const props = defineProps({
   },
 })
 
+const emit = defineEmits(['remove-indicator'])
+
 const chartHost = ref(null)
 const chartWidth = ref(1)
 const dojiMarks = ref([])
@@ -260,7 +262,7 @@ const selectedConfiguredIndicators = computed(() =>
   })),
 )
 
-const indicatorColors = ['#bd8cff', '#4ad6c8', '#ff9f68', '#d1e56f', '#ff7ac8']
+const indicatorColors = ['#355b83', '#8ab6d6', '#5f7f9f', '#abcbe2', '#24466b']
 
 function configuredIndicatorColor(index) {
   return indicatorColors[index % indicatorColors.length]
@@ -446,7 +448,7 @@ async function captureChartAt(candleTimestamp = null) {
     top: '0',
     width: `${width}px`,
     height: `${CHART_HEIGHT}px`,
-    background: '#ffffff',
+    background: '#fffdf6',
   })
   document.body.appendChild(captureHost)
 
@@ -456,21 +458,21 @@ async function captureChartAt(candleTimestamp = null) {
       width,
       height: CHART_HEIGHT,
       layout: {
-        background: { type: ColorType.Solid, color: '#ffffff' },
-        textColor: '#475569',
+        background: { type: ColorType.Solid, color: '#fffdf6' },
+        textColor: '#52697d',
         attributionLogo: true,
         panes: {
-          separatorColor: '#dbe3ec',
-          separatorHoverColor: '#94a3b8',
+          separatorColor: '#c9dfec',
+          separatorHoverColor: '#8ab6d6',
         },
       },
       grid: {
-        vertLines: { color: '#edf1f5' },
-        horzLines: { color: '#edf1f5' },
+        vertLines: { color: '#e7f2f8' },
+        horzLines: { color: '#e7f2f8' },
       },
-      rightPriceScale: { borderColor: '#cbd5e1' },
+      rightPriceScale: { borderColor: '#c9dfec' },
       timeScale: {
-        borderColor: '#cbd5e1',
+        borderColor: '#c9dfec',
         timeVisible: true,
         secondsVisible: false,
         barSpacing: 18,
@@ -618,7 +620,17 @@ function captureSelectedChart() {
   return captureChartAt()
 }
 
-defineExpose({ captureChartAt, captureSelectedChart })
+async function refreshLayout() {
+  await nextTick()
+  if (!chart || !chartHost.value) return
+  const width = Math.floor(chartHost.value.clientWidth)
+  if (width <= 0) return
+  chart.resize(width, CHART_HEIGHT)
+  chart.timeScale().fitContent()
+  scheduleDojiMarks()
+}
+
+defineExpose({ captureChartAt, captureSelectedChart, refreshLayout })
 
 onMounted(async () => {
   await nextTick()
@@ -627,26 +639,26 @@ onMounted(async () => {
     width: chartHost.value.clientWidth,
     height: CHART_HEIGHT,
     layout: {
-      background: { type: ColorType.Solid, color: '#ffffff' },
-      textColor: '#475569',
+      background: { type: ColorType.Solid, color: '#fffdf6' },
+      textColor: '#52697d',
       attributionLogo: true,
       panes: {
-        separatorColor: '#dbe3ec',
-        separatorHoverColor: '#94a3b8',
+        separatorColor: '#c9dfec',
+        separatorHoverColor: '#8ab6d6',
       },
     },
     grid: {
-      vertLines: { color: '#edf1f5' },
-      horzLines: { color: '#edf1f5' },
+      vertLines: { color: '#e7f2f8' },
+      horzLines: { color: '#e7f2f8' },
     },
     crosshair: {
       mode: CrosshairMode.Normal,
     },
     rightPriceScale: {
-      borderColor: '#cbd5e1',
+      borderColor: '#c9dfec',
     },
     timeScale: {
-      borderColor: '#cbd5e1',
+      borderColor: '#c9dfec',
       timeVisible: true,
       secondsVisible: false,
       barSpacing: 18,
@@ -901,7 +913,16 @@ onBeforeUnmount(() => {
       aria-label="Configured indicator values"
     >
       <article v-for="indicator in selectedConfiguredIndicators" :key="indicator.id">
-        <strong>{{ indicator.name }}</strong>
+        <div class="configured-indicator-heading">
+          <strong>{{ indicator.name }}</strong>
+          <button
+            type="button"
+            :aria-label="`Remove ${indicator.name}`"
+            @click="emit('remove-indicator', indicator.id)"
+          >
+            Remove
+          </button>
+        </div>
         <span>
           {{ formatAverage(indicator.selectedPoint?.value, indicator.settings.window) }}
           {{ indicator.units ? `· ${indicator.units}` : '' }}
@@ -1084,7 +1105,7 @@ h2 {
 
 .inspector {
   display: grid;
-  grid-template-columns: minmax(12rem, 1.2fr) 2fr minmax(14rem, 1.4fr);
+  grid-template-columns: 1fr;
   gap: 1rem;
   padding: 1.25rem 1.5rem;
   border-top: 1px solid #273852;
@@ -1094,6 +1115,13 @@ h2 {
 
 .indicator-values {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.inspector dl div,
+.indicator-values dd {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
 }
 
 .indicator-values dd {
@@ -1118,6 +1146,32 @@ h2 {
   border: 1px solid #334762;
   border-radius: 0.55rem;
   background: #0d1829;
+}
+
+.configured-indicator-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.configured-indicator-heading button {
+  padding: 0.25rem 0.45rem;
+  border: 1px solid #536b8b;
+  border-radius: 0.4rem;
+  background: transparent;
+  color: #afbdd1;
+  font: inherit;
+  font-size: 0.68rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.configured-indicator-heading button:hover,
+.configured-indicator-heading button:focus-visible {
+  border-color: #ff7183;
+  color: #ff7183;
+  outline: none;
 }
 
 .configured-inspector strong {
@@ -1427,6 +1481,18 @@ dl div {
   color: #2563eb;
 }
 
+.configured-indicator-heading button {
+  border-color: #cbd5e1;
+  color: #475569;
+  background: #ffffff;
+}
+
+.configured-indicator-heading button:hover,
+.configured-indicator-heading button:focus-visible {
+  border-color: #dc2626;
+  color: #b91c1c;
+}
+
 .configured-inspector small,
 .inspector-time span,
 dt {
@@ -1471,6 +1537,95 @@ dt {
 
 .attribution a {
   color: #2563eb;
+}
+
+/* Match the surrounding ivory, baby-blue, and navy workstation theme. */
+.market-card {
+  border-color: #c8dfeb;
+  background: #fffdf6;
+  color: #17324d;
+  box-shadow: 0 0.7rem 1.8rem rgb(23 50 77 / 7%);
+}
+
+.chart-heading,
+.chart-quote-strip,
+.indicator-legend,
+.chart-data-note,
+.minute-selector,
+.inspector,
+.configured-inspector,
+.crossover-summary,
+.candle-state,
+.attribution {
+  border-color: #c8dfeb;
+}
+
+.chart-heading,
+.inspector,
+.crossover-summary,
+.chart-data-note {
+  background: #edf7fc;
+}
+
+.chart-heading h2,
+.chart-quote-strip strong,
+.inspector-time strong,
+.configured-inspector strong,
+.crossover-summary > div strong {
+  color: #17324d;
+}
+
+.chart-heading .eyebrow,
+.chart-quote-strip,
+.indicator-legend,
+.minute-selector,
+.configured-inspector,
+.crossover-summary,
+.candle-state,
+.attribution,
+dt,
+.inspector-time span,
+.configured-inspector small {
+  color: #61788c;
+}
+
+.sample-badge,
+.chart-quote-strip em,
+.minute-selector select,
+.configured-inspector article,
+.configured-indicator-heading button,
+dl div,
+.crossover-summary article {
+  border-color: #c8dfeb;
+  background: #fffdf6;
+  color: #17324d;
+}
+
+.sample-badge,
+.chart-quote-strip em {
+  background: #dceff8;
+}
+
+.minute-selector select:hover,
+.minute-selector select:focus,
+.configured-indicator-heading button:hover,
+.configured-indicator-heading button:focus-visible {
+  border-color: #9fc5d9;
+  background: #dceff8;
+  color: #17324d;
+}
+
+.chart-stage,
+.chart-host,
+.configured-inspector,
+.candle-state,
+.attribution {
+  background: #fffdf6;
+}
+
+.attribution a,
+.configured-inspector span {
+  color: #2f5675;
 }
 </style>
 

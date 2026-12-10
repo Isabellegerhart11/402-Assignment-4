@@ -86,7 +86,38 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
 
   await page.goto('/')
   await expect(page.getByText('API connected')).toBeVisible()
+  const theme = await page.evaluate(() => ({
+    bodyFont: getComputedStyle(document.body).fontFamily,
+    bodyBackground: getComputedStyle(document.body).backgroundColor,
+    headingColor: getComputedStyle(document.querySelector('h1')).color,
+  }))
+  expect(theme.bodyFont.startsWith('Roboto')).toBeTruthy()
+  expect(theme.bodyBackground).toBe('rgb(255, 250, 240)')
+  expect(theme.headingColor).toBe('rgb(23, 50, 77)')
+  await expect(page.locator('.chat-heading .decision-label')).toHaveCount(0)
+  await expect(page.locator('.voice-heading .decision-label')).toHaveCount(0)
+  await expect(page.locator('.chat-grounding')).toHaveCount(0)
+  await expect(page.locator('.voice-status')).toHaveCount(0)
+  await expect(page.locator('.voice-panel > p.record-id')).toHaveCount(0)
+  await expect(page.locator('.indicator-controls header p')).toHaveCount(0)
   await page.locator('.workspace-tabs').getByRole('link', { name: 'Watchlist agents' }).click()
+  await expect(page.getByRole('heading', { name: 'Scanner watchlist' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Chart assessment' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Activity log' })).toBeVisible()
+  expect(await page.locator('.scanner-watchlist th').allTextContents()).toEqual([
+    'Ticker',
+    'Close 1',
+    'Close 2',
+    'Change',
+    'Scanner',
+  ])
+  await expect(page.locator('.scanner-watchlist tbody tr')).toHaveCount(5)
+  const scannerBox = await page.locator('.scanner-watchlist').boundingBox()
+  const assessmentBox = await page.locator('.agents-chart-assessment').boundingBox()
+  const activityBox = await page.locator('.agents-activity-log').boundingBox()
+  expect(scannerBox.x).toBeLessThan(assessmentBox.x)
+  expect(Math.abs(scannerBox.y - assessmentBox.y)).toBeLessThan(2)
+  expect(activityBox.y).toBeGreaterThan(scannerBox.y + scannerBox.height)
   await expectVisibleAccount(page, { cash: '$1,000.00', shares: 0, fills: 0 })
   await page.locator('.workspace-tabs').getByRole('link', { name: 'Chart workstation' }).click()
 
@@ -115,6 +146,16 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
   await expect(inspector.locator('code')).toHaveText('2026-11-09T14:34:00Z')
   await expect(inspector.locator('.indicator-values div').nth(0).locator('dd')).toHaveText('115.00')
   await expect(inspector.locator('.indicator-values div').nth(1).locator('dd')).toHaveText('106.67')
+  expect(
+    await inspector.locator('dl div').evaluateAll((boxes) =>
+      boxes.every(
+        (box) =>
+          box.clientWidth >= 70 &&
+          box.scrollWidth <= box.clientWidth + 1 &&
+          box.scrollHeight <= box.clientHeight + 1,
+      ),
+    ),
+  ).toBeTruthy()
   await expect(page.locator('[data-testid="doji-mark"]')).toHaveCount(2)
   await expect(page.locator('.chart-quote-strip')).toContainText('O 125.00')
   await expect(page.locator('.chart-quote-strip')).toContainText('C 120.00')
@@ -123,6 +164,18 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
   })
   console.log('SMOKE observed: SMA(2)=(110+120)/2=115.00; SMA(3)=(90+110+120)/3=106.67')
   console.log('SMOKE observed: own-open/close bodies, true wicks, matching volume colors, and neutral dojis rendered')
+  console.log('SMOKE observed: every OHLCV/SMA/signal metric box contained its complete text')
+
+  const configuredInspector = page.getByLabel('Configured indicator values')
+  const smokeIndicator = configuredInspector.locator('article').filter({ hasText: 'Smoke SMA' })
+  await expect(smokeIndicator).toBeVisible()
+  await smokeIndicator.getByRole('button', { name: 'Remove Smoke SMA' }).click()
+  await expect(smokeIndicator).toHaveCount(0)
+  await expect(page.getByText('Smoke SMA removed from AAPL 1 minute.')).toBeVisible()
+  const savedAfterRemoval = await request.get('/api/indicators?symbol=AAPL&timeframe=1m')
+  expect(savedAfterRemoval.ok()).toBeTruthy()
+  expect((await savedAfterRemoval.json()).items).toEqual([])
+  console.log('SMOKE observed: removing a chart indicator deleted its scoped SQLite configuration')
 
   await configureProvider(request, { action: 'buy', orderSize: 4 })
   const boundaryRequestPromise = page.waitForRequest(
@@ -148,6 +201,12 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
   await expect(chartResult).toContainText('upward')
   await expect(chartResult).toContainText('sufficient')
   await expect(chartResult).toContainText('Comparison: match')
+  await expect(page.locator('.agents-chart-assessment')).toContainText('BUY')
+  await expect(page.locator('.assessment-chart img')).toBeVisible()
+  await page.screenshot({
+    path: testInfo.outputPath('watchlist-agents-dashboard.png'),
+    fullPage: true,
+  })
   await expectVisibleAccount(page, { cash: '$1,000.00', shares: 0, fills: 0 })
   console.log(`SMOKE observed: model boundary received ${pixels.length} decodable PNG bytes for AAPL 14:34Z`)
 
@@ -169,7 +228,7 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
   await expect(page.getByText('FastAPI stream').locator('..').locator('dd')).toHaveText('connected')
   await page.locator('.workspace-tabs').getByRole('link', { name: 'Watchlist agents' }).click()
   await page.getByRole('button', { name: 'Start paper automation' }).click()
-  await expect(page.locator('.automation-on')).toHaveText('On')
+  await expect(page.locator('.agents-monitor-card .automation-on')).toHaveText('Running')
 
   // Downward crossover while flat: reviewer veto, no order or fill. Recorded
   // historical marks are complete as soon as the test feed delivers them.
@@ -231,7 +290,7 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
   await expect(latestPnlRow.locator('td').nth(8)).toHaveText('$0.00')
 
   await page.getByRole('button', { name: 'Stop paper automation' }).click()
-  await expect(page.locator('.automation-off')).toHaveText('Off')
+  await expect(page.locator('.agents-monitor-card .automation-off')).toHaveText('Stopped')
   const beforeStoppedCandle = await state(request)
   await deliverObservation(request, '2026-11-09T14:41:00Z', 90, 1110)
   await page.waitForTimeout(500)
@@ -246,6 +305,29 @@ test('one-command workstation SmokeTest', async ({ page, request }, testInfo) =>
   expect(current.paper_account.current_pnl.realized_pnl).toBe(25)
   expect(current.paper_account.current_pnl.unrealized_pnl).toBe(0)
   console.log('SMOKE observed: $1,025 cash, 0 shares, $25 realized, $0 unrealized; stop blocked later order')
+
+  const beforeChat = await state(request)
+  await page.locator('.workspace-tabs').getByRole('link', { name: 'Chart workstation' }).click()
+  await page.getByLabel('Typed assistant question').fill(
+    'Summarize the simulated account, fills, and profit or loss.',
+  )
+  await page.getByRole('button', { name: 'Send', exact: true }).click()
+  const typedTranscript = page.getByLabel('Typed chat transcript')
+  await expect(typedTranscript).toContainText('$1,025.00 cash')
+  await expect(typedTranscript).toContainText('0 AAPL shares')
+  await expect(typedTranscript).toContainText('3 orders, 3 fills')
+  await expect(typedTranscript).toContainText('$25.00 realized P&L')
+  await expect(typedTranscript).toContainText('This chat is read-only; no order was created.')
+  const afterChat = await state(request)
+  expect(afterChat.counts.paper_orders).toBe(beforeChat.counts.paper_orders)
+  expect(afterChat.counts.paper_fills).toBe(beforeChat.counts.paper_fills)
+  expect(afterChat.paper_account.cash_balance).toBe(beforeChat.paper_account.cash_balance)
+  expect(afterChat.paper_account.shares_held).toBe(beforeChat.paper_account.shares_held)
+  await page.screenshot({
+    path: testInfo.outputPath('ivory-blue-workstation.png'),
+    fullPage: true,
+  })
+  console.log('SMOKE observed: typed chat used market/SMA/account facts and left paper state unchanged')
 
   await page.locator('.workspace-tabs').getByRole('link', { name: 'SMA backtest' }).click()
   await expect(page.getByRole('heading', { name: 'Historical SMA strategy' })).toBeVisible()

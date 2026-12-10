@@ -5,7 +5,9 @@ import json
 from pathlib import Path
 
 from indicator_config import (
+    IndicatorConfigurationNotFound,
     create_indicator_configuration,
+    delete_indicator_configuration,
     list_indicator_configurations,
 )
 from market_db import ObservationRecorder
@@ -173,6 +175,43 @@ def verify(database: Path, browser_database: Path) -> dict:
     assert configured[0]["points"][-1]["value"] == 5.0
     assert configured[1]["points"][-1]["value"] == 6.0
 
+    try:
+        delete_indicator_configuration(
+            database,
+            indicator_id=range_three_config["id"],
+            symbol="OTHER",
+            timeframe="1m",
+        )
+    except IndicatorConfigurationNotFound as error:
+        scoped_delete_error = str(error)
+    else:
+        raise AssertionError("an indicator was deleted through the wrong chart identity")
+
+    deleted = delete_indicator_configuration(
+        database,
+        indicator_id=range_two_config["id"],
+        symbol="RANGE-FIXTURE",
+        timeframe="1m",
+    )
+    assert deleted["name"] == "Range 2"
+    remaining = list_indicator_configurations(
+        database,
+        symbol="RANGE-FIXTURE",
+        timeframe="1m",
+    )
+    assert [item["name"] for item in remaining] == ["Range 3"]
+    try:
+        delete_indicator_configuration(
+            database,
+            indicator_id=range_two_config["id"],
+            symbol="RANGE-FIXTURE",
+            timeframe="1m",
+        )
+    except IndicatorConfigurationNotFound as error:
+        repeated_delete_error = str(error)
+    else:
+        raise AssertionError("a previously removed indicator was deleted twice")
+
     create_browser_fixture(browser_database)
     return {
         "event": "chart_indicator_verification",
@@ -189,6 +228,10 @@ def verify(database: Path, browser_database: Path) -> dict:
         ],
         "zero_error": zero_error,
         "stored_after_zero": len(reopened),
+        "deleted_name": deleted["name"],
+        "remaining_names": [item["name"] for item in remaining],
+        "scoped_delete_error": scoped_delete_error,
+        "repeated_delete_error": repeated_delete_error,
         "database": str(database),
         "browser_database": str(browser_database),
     }

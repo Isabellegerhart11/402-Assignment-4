@@ -284,6 +284,23 @@ def get_paper_account(
         return _account_payload(connection, symbol=symbol)
 
 
+def get_paper_account_read_only(
+    database_path: str | Path,
+    *,
+    symbol: str | None = None,
+) -> dict[str, Any]:
+    """Read an existing account without initializing or changing SQLite state."""
+    path = Path(database_path).expanduser().resolve()
+    connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+    connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA query_only = ON")
+    connection.execute("PRAGMA foreign_keys = ON")
+    try:
+        return _account_payload(connection, symbol=symbol)
+    finally:
+        connection.close()
+
+
 def _requested_quantity_text(value: Any) -> str | None:
     if value is None or value == "":
         return None
